@@ -1,7 +1,9 @@
 package stages
 
 import (
+	"errors"
 	"fmt"
+	"net"
 
 	"github.com/danoleary/agent-harness/internal/basegate"
 	"github.com/danoleary/agent-harness/internal/config"
@@ -61,7 +63,17 @@ func Retrospective(h hostio.Host, cfg config.Config, log *runlog.Logger, args Ar
 	// The ticket is fetched for its team id (findings are filed back into it) and
 	// for narration. Retrospective runs *last* and never claims the ticket — the
 	// implementation tool already moved it to In Progress.
+	//
+	// A fetch that never reached the tracker — the host's DNS or network is down,
+	// as it was when the review before it lost the API (#486) — defers the step
+	// rather than ending the run on a hard error: a session could not file its
+	// findings anyway, and the transcripts stay under the ticket's logs for the
+	// next run's retrospective.
 	_, t, err := f.fetch()
+	if unreachable(err) {
+		log.Event(fmt.Sprintf("retrospective ⏸ deferred %s — the tracker is unreachable (%v); no session launched, and the transcripts stay for the next run's retrospective (#486)", args.Identifier, err))
+		return Result{OK: true}
+	}
 	if err != nil {
 		return Result{Err: err}
 	}
@@ -270,4 +282,14 @@ func RetrospectiveOver(h hostio.Host, cfg config.Config, log *runlog.Logger, sub
 		return capFailure(outcome)
 	}
 	return Result{OK: true}
+}
+
+// unreachable reports whether err is a request that never got an answer: a DNS
+// lookup, a dial or a timeout failed under it (#486). An error the remote
+// answered with (a 404, a rejected token) is not one.
+func unreachable(err error) bool {
+	var dns *net.DNSError
+	var op *net.OpError
+	var nerr net.Error
+	return errors.As(err, &dns) || errors.As(err, &op) || (errors.As(err, &nerr) && nerr.Timeout())
 }

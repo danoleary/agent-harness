@@ -142,6 +142,12 @@ type Outcome struct {
 	// keep such a crash off the environmental-crash retry path (BEH-543) that only
 	// helps genuine transients.
 	NoRealTurns bool
+	// APITransportError is true iff the stream ended on the API being unreachable
+	// or failing server-side after the CLI spent its own retries (#486): the DNS
+	// lookup, the connection or a 5xx, not anything the session did. It is
+	// infrastructure, so a caller waits for the API host to resolve and re-launches
+	// rather than reading the session's missing work as its failure.
+	APITransportError bool
 	// DockerReason is docker's own error line on a launch failure (exit 125 —
 	// sandbox.ExitCannotStart), extracted from the stderr tail. It lets the caller
 	// tell a transient launch failure (overlay2/read-only-fs, BEH-542) from a
@@ -243,6 +249,7 @@ type streamFlags struct {
 	reviewDisposition    string
 	turnZeroNoOp         bool
 	noRealTurns          bool
+	apiTransportError    bool
 }
 
 // realNow returns the current wall-clock time with the monotonic reading stripped
@@ -501,7 +508,7 @@ func Run(dockerArgs []string, opts Options) Outcome {
 		opts.Log.Event(sessionSummary(time.Since(monoStart), realNow().Sub(start), opts.Timeout))
 	}
 
-	return Outcome{ExitCode: exitCode, CapKilled: capKilled.Load(), UsagePolicyRefusal: flags.usagePolicyRefusal, SpendingCapAbort: flags.spendingCapAbort, SpendingCapResetTime: flags.spendingCapResetTime, ReviewVerdictEmitted: flags.reviewVerdictEmitted, ReviewBlocked: flags.reviewBlocked, ReviewQuotedBlocked: flags.reviewQuotedBlocked, ReviewDisposition: flags.reviewDisposition, TurnZeroNoOp: flags.turnZeroNoOp, NoRealTurns: flags.noRealTurns, DockerReason: dockerReason, StderrTail: strings.Join(tail, "\n")}
+	return Outcome{ExitCode: exitCode, CapKilled: capKilled.Load(), UsagePolicyRefusal: flags.usagePolicyRefusal, SpendingCapAbort: flags.spendingCapAbort, SpendingCapResetTime: flags.spendingCapResetTime, ReviewVerdictEmitted: flags.reviewVerdictEmitted, ReviewBlocked: flags.reviewBlocked, ReviewQuotedBlocked: flags.reviewQuotedBlocked, ReviewDisposition: flags.reviewDisposition, TurnZeroNoOp: flags.turnZeroNoOp, NoRealTurns: flags.noRealTurns, APITransportError: flags.apiTransportError, DockerReason: dockerReason, StderrTail: strings.Join(tail, "\n")}
 }
 
 // stderrFile is the file the container's stderr is teed to.
@@ -579,6 +586,9 @@ func pumpStdout(r io.Reader, transcriptFile string, verbose bool, log Logger, ec
 		}
 		if stream.IsNoRealTurns(line) {
 			flags.noRealTurns = true
+		}
+		if stream.IsAPITransportError(line) {
+			flags.apiTransportError = true
 		}
 		if verbose {
 			fmt.Fprintln(echo, line)
