@@ -29,9 +29,19 @@ func TestIsAPITransportErrorDetectsTheConnectionFailure(t *testing.T) {
 		"type": "assistant", "is_api_error_message": true, "error": "server_error", "api_error": "no_response",
 		"message": map[string]any{"model": "<synthetic>", "content": []any{map[string]any{"type": "text", "text": "API Error: Request timed out"}}},
 	})
+	// The CLI's other connection-failure wordings, which a result event carries
+	// as text alone.
+	resultSays := func(text string) string {
+		return mustJSON(t, map[string]any{
+			"type": "result", "subtype": "success", "is_error": true,
+			"result": "API Error: " + text, "terminal_reason": "api_error",
+		})
+	}
 	for name, line := range map[string]string{
 		"connection-error turn": turn,
 		"api_error result":      result,
+		"connection lost":       resultSays("Connection to the API was lost (ECONNRESET). This is usually temporary — try again."),
+		"request timed out":     resultSays("Request timed out. Check your internet connection and proxy settings"),
 		"overloaded turn":       overloaded,
 		"no_response turn":      noResponse,
 	} {

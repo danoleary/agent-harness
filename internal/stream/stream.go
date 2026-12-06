@@ -527,6 +527,8 @@ var transportErrorMarkers = []string{
 	"Unable to connect to API. Check your internet",
 	"Unable to connect to API (",
 	"Connection dropped (",
+	"Connection to the API was lost (",
+	"Request timed out. Check your internet connection",
 	"Connection refused",
 	"No internet route",
 	"This is a server-side issue",
