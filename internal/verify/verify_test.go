@@ -631,6 +631,37 @@ func TestReviewDoesNotRetryWhenGatesRed(t *testing.T) {
 	}
 }
 
+// #486: the host lost DNS mid-review. The CLI spent its api_retry budget and
+// exited 1 on an API transport error, over a clean worktree whose host gate is
+// green. That is infrastructure, not a review that failed, so it is the same
+// cheap re-launch over a verified diff as BEH-624's clean exit, and the
+// completeness report names the API as the cause.
+func TestReviewRetriesAnAPITransportErrorOverAGreenGate(t *testing.T) {
+	out := session.Outcome{ExitCode: 1, APITransportError: true}
+	r := Review(&truth{t: t, clean: true}, session.Outcome{}, out)
+	if !r.Retry {
+		t.Errorf("a review the API transport cut short over a green gate should be re-launched, got %+v", r)
+	}
+	if !regexp.MustCompile(`(?i)API`).MatchString(r.ReviewCompleteReason) {
+		t.Errorf("reason %q does not name the API transport error", r.ReviewCompleteReason)
+	}
+	for name, c := range map[string]struct {
+		clean bool
+		gate  session.Outcome
+		out   session.Outcome
+	}{
+		"dirty tree":      {false, session.Outcome{}, out},
+		"red gate":        {true, session.Outcome{ExitCode: 1}, out},
+		"spending cap":    {true, session.Outcome{}, session.Outcome{ExitCode: 1, APITransportError: true, SpendingCapAbort: true}},
+		"other exit 1":    {true, session.Outcome{}, session.Outcome{ExitCode: 1}},
+		"verdict emitted": {true, session.Outcome{}, session.Outcome{ExitCode: 1, APITransportError: true, ReviewVerdictEmitted: true}},
+	} {
+		if r := Review(&truth{t: t, clean: c.clean}, c.gate, c.out); r.Retry {
+			t.Errorf("%s: must not be re-launched, got %+v", name, r)
+		}
+	}
+}
+
 // #111/#400: a red gate over a clean tree is re-launched once, whether it is over
 // the review's own commit or the handoff; a dirty tree or a blocked verdict is
 // not, since neither would ship however the gate turns out.

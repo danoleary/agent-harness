@@ -217,6 +217,23 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	fixes := fix.Env{Host: h, Cfg: cfg, Log: log, Who: reviewSession}
 	target := fix.Target{Slug: subject.Slug, Ticket: t}
 
+	// apiBack waits out an API transport error before the stage re-launches a
+	// session (#486): the CLI already spent its own retries, so the next session
+	// would die the same way until the API host resolves again. It reports whether
+	// the API came back; when it did not, the stage launches nothing more.
+	apiBack := func(o session.Outcome, next string) bool {
+		if !o.APITransportError {
+			return true
+		}
+		log.Event(fmt.Sprintf("review ⏸ session lost the API (transport error, exit %d) — infrastructure, not a review failure; waiting for the API host to resolve before %s (#486)", o.ExitCode, next))
+		if err := h.AwaitAPI(); err != nil {
+			log.Event(fmt.Sprintf("review ✗ the API host still does not resolve (%v) — not launching %s into a dead network (#486)", err, next))
+			return false
+		}
+		log.Event("review — the API host resolves again; launching " + next + " (#486)")
+		return true
+	}
+
 	headBeforeReview, _ := wt.HeadSHA()
 	reviewOutcome := runReviewSession(1)
 	if res, ok := f.interrupted(reviewOutcome); ok {
@@ -255,7 +272,7 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	// OOM, a cap and an unrunnable gate on the fail-closed path they always took.
 	headAfterReview, _ := wt.HeadSHA()
 	committed := headBeforeReview != "" && headAfterReview != headBeforeReview
-	if verify.ReviewGateRetry(gateRes.Outcome, reviewOutcome, wt.Clean()) {
+	if verify.ReviewGateRetry(gateRes.Outcome, reviewOutcome, wt.Clean()) && apiBack(reviewOutcome, "the red-gate re-launch") {
 		over := "the implementation's handoff"
 		if committed {
 			over = "the review's own commit"
@@ -282,11 +299,20 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	// committed fixes, so the prior gate would be stale — and re-deciding through the
 	// same verify.Review call is what keeps the loop's condition and the push verdict
 	// from ever being computed from different state.
+	//
+	// A session the API transport cut short (#486) is the same verified diff with
+	// the verdict missing, so it takes the same re-launch, once the API host
+	// resolves again.
 	for attempt := 2; attempt <= reviewVerdictMaxAttempts && result.Retry; attempt++ {
-		log.Event(fmt.Sprintf(
-			"review ↻ session exited cleanly (code 0) one turn short of its verdict over a clean, gate-green worktree — re-launching review %d/%d (BEH-624)",
-			attempt-1, reviewVerdictMaxAttempts-1,
-		))
+		if !apiBack(reviewOutcome, fmt.Sprintf("attempt %d/%d", attempt, reviewVerdictMaxAttempts)) {
+			break
+		}
+		if !reviewOutcome.APITransportError {
+			log.Event(fmt.Sprintf(
+				"review ↻ session exited cleanly (code 0) one turn short of its verdict over a clean, gate-green worktree — re-launching review %d/%d (BEH-624)",
+				attempt-1, reviewVerdictMaxAttempts-1,
+			))
+		}
 		reviewOutcome = runReviewSession(attempt)
 		if res, ok := f.interrupted(reviewOutcome); ok {
 			return res
@@ -320,6 +346,20 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 		}
 	}
 	rememberVerdict()
+
+	// A review the API transport kept from its verdict through every attempt
+	// (#486) leaves finished work: a clean tree the host Gates passed. Record it as
+	// the verified handoff, as ADR-0062's record, so the next dispatch starts at
+	// review rather than a new implementation session. The review may have
+	// amended the handoff the implementation recorded, which would otherwise leave
+	// the branch standing on no record at all.
+	if !result.ReviewComplete && reviewOutcome.APITransportError && gateExit == 0 && wt.Clean() {
+		if head, err := wt.HeadSHA(); err == nil && recordHandoff(log.Dir, head) == nil {
+			log.Event(fmt.Sprintf("review ⏸ the API stayed unreachable through the review — %s recorded as implementation complete, review pending; the next run starts at review (#486)", shortCommit(head)))
+		} else {
+			log.Event("review … warning: could not record the handoff as review pending — the next run launches an implementation session again (#486)")
+		}
+	}
 
 	// Flag the final review completeness so the run log carries the signal rather than
 	// a green gate masquerading as a full review pass (BEH-525, from the BEH-499 OOM).

@@ -30,6 +30,14 @@ type event struct {
 	// turn it injected in place of a model response ("rate_limit" for a usage-window
 	// abort, #407).
 	Error string `json:"error"`
+	// IsAPIErrorMessage marks an assistant turn the CLI built from a failed API
+	// request rather than a model response, and APIError its typed kind when the
+	// CLI has one ("no_response", "tls_untrusted_ca", …). TerminalReason is why the
+	// CLI's query loop ended, on the result event: "api_error" after such a turn
+	// (#486).
+	IsAPIErrorMessage bool   `json:"is_api_error_message"`
+	APIError          string `json:"api_error"`
+	TerminalReason    string `json:"terminal_reason"`
 	// RateLimitInfo is a rate_limit_event's payload: Status is "allowed",
 	// "allowed_warning" or "rejected", and ResetsAt the Unix epoch the window clears.
 	// IsUsingOverage is the CLI's "rejected, but overage is allowed" — the window is
@@ -496,4 +504,66 @@ func NarrateRecord(line string) (string, loopstream.Kind, bool) {
 	}
 
 	return "", "", false
+}
+
+// transportErrorClasses are the API-error classes the pinned CLI stamps on a turn
+// for a request the API host never answered, or answered with a 5xx: a connection
+// error (DNS, refused, reset, no route) and a timeout are "server_error", a 529
+// is "overloaded" (#486). Every other class — a rejected credential, billing, the
+// usage window, a bad request — fails the same way on a re-launch.
+var transportErrorClasses = map[string]bool{"server_error": true, "overloaded": true}
+
+// transportAPIErrors are the typed kinds a transport-class turn may carry and
+// still be transient: none, or "no_response" (the API held the stream past the
+// CLI's deadline). A "tls_untrusted_ca" or "gateway_content_type" server_error is
+// the host's proxy or CA setup, which a re-launch meets again.
+var transportAPIErrors = map[string]bool{"": true, "no_response": true}
+
+// transportErrorMarkers are the CLI's wordings for a request that never reached
+// the API, or that the API failed server-side. They are the fallback for a result
+// event, which carries the error's text but not its class.
+var transportErrorMarkers = []string{
+	"Can't reach the API server",
+	"Unable to connect to API. Check your internet",
+	"Unable to connect to API (",
+	"Connection dropped (",
+	"Connection to the API was lost (",
+	"Request timed out. Check your internet connection",
+	"Connection refused",
+	"No internet route",
+	"This is a server-side issue",
+}
+
+// apiErrorTerminal is the result event's terminal_reason after the CLI ended the
+// session on an API-error turn.
+const apiErrorTerminal = "api_error"
+
+// IsAPITransportError reports whether a stream-json line says the session ended
+// because the API was unreachable or failing, not because of anything the session
+// did (#486): an `is_api_error_message` assistant turn of a transport class, or
+// the result event with terminal_reason "api_error" whose text is one of the
+// CLI's connection-failure wordings. The CLI has already spent its own api_retry
+// budget by then. That is infrastructure, which the caller can wait out and
+// re-launch over, not a failed session. Every other API error, a spending cap
+// included (its own class, IsSpendingCapAbort), is not one; nor is a malformed
+// line.
+func IsAPITransportError(line string) bool {
+	var e event
+	if err := json.Unmarshal([]byte(line), &e); err != nil {
+		return false
+	}
+	switch e.Type {
+	case "assistant":
+		return e.IsAPIErrorMessage && transportErrorClasses[e.Error] && transportAPIErrors[e.APIError]
+	case "result":
+		if e.TerminalReason != apiErrorTerminal || hasCapMarker(e.Result) {
+			return false
+		}
+		for _, m := range transportErrorMarkers {
+			if strings.Contains(e.Result, m) {
+				return true
+			}
+		}
+	}
+	return false
 }

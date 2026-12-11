@@ -348,6 +348,9 @@ func reviewQualitative(out session.Outcome) (complete bool, reason string) {
 	if out.ExitCode == oomExitCode {
 		return false, "review session OOM-killed (exit 137) before emitting a verdict — gates green but qualitative review incomplete"
 	}
+	if out.APITransportError {
+		return false, fmt.Sprintf("review session lost the API (transport error, exit %d) before emitting a verdict — infrastructure, not a review failure; qualitative review incomplete (#486)", out.ExitCode)
+	}
 	return false, fmt.Sprintf("review session exited %d before emitting a verdict — qualitative review incomplete", out.ExitCode)
 }
 
@@ -365,7 +368,10 @@ func reviewQualitative(out session.Outcome) (complete bool, reason string) {
 //     already calls it complete).
 //   - A non-zero exit code (an OOM 137, a crash) is NOT this class — it is the
 //     killed-before-verdict case reviewQualitative already names; re-launching over a
-//     possibly-corrupt run is not the cheap byte-identical retry this targets.
+//     possibly-corrupt run is not the cheap byte-identical retry this targets. The
+//     one exception is an API transport error (#486): the CLI exits 1 once its own
+//     retries of an unreachable API run out, which says nothing about the session,
+//     so the caller waits for the API host and re-launches as for a clean exit.
 //   - A spending-cap abort is its own retry-after-reset class (the caller defers
 //     until the cap resets), never an in-stage re-launch that would burn the same cap.
 //   - A dirty worktree means the gate validated a different tree than would ship, so
@@ -374,7 +380,7 @@ func reviewQualitative(out session.Outcome) (complete bool, reason string) {
 //     shippable, so it falls through to fail-closed with the worktree kept.
 func reviewVerdictRetry(out session.Outcome, clean, gatesGreen bool) bool {
 	return !out.ReviewVerdictEmitted &&
-		out.ExitCode == 0 &&
+		(out.ExitCode == 0 || out.APITransportError) &&
 		!out.SpendingCapAbort &&
 		clean &&
 		gatesGreen

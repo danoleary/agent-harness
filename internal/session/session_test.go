@@ -120,6 +120,32 @@ func TestPumpStdoutReadsTheSessionLimitAbortAsACapAbort(t *testing.T) {
 	}
 }
 
+// #486: the host lost DNS mid-review. The CLI retried the request ten times
+// (api_retry), then ended the session on its synthetic API-error turn and an
+// api_error result. The pump reports an API transport error, and none of the
+// classes that would read it as a cap or a usage-policy refusal.
+func TestPumpStdoutReportsAnAPITransportError(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"a1b2","model":"claude-opus-5-5"}`,
+		lineToolUse,
+		`{"type":"system","subtype":"api_retry","attempt":10,"max_retries":10,"retry_delay_ms":32000,"error_status":null,"error":"unknown","session_id":"a1b2"}`,
+		`{"type":"assistant","message":{"id":"msg_9","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"}]},"error":"server_error","is_api_error_message":true,"session_id":"a1b2"}`,
+		`{"type":"result","subtype":"success","is_error":true,"duration_ms":1834000,"num_turns":41,"result":"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)","terminal_reason":"api_error","total_cost_usd":3.12,"session_id":"a1b2"}`,
+	}, "\n") + "\n"
+	flags := pumpStdout(strings.NewReader(stream), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	if !flags.apiTransportError {
+		t.Fatal("the ENOTFOUND end must be reported as an API transport error")
+	}
+	if flags.spendingCapAbort || flags.usagePolicyRefusal || flags.noRealTurns {
+		t.Errorf("flags = %+v, want only the transport error", flags)
+	}
+
+	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	if clean.apiTransportError {
+		t.Error("a clean run must not report an API transport error")
+	}
+}
+
 // pumpStdout reports whether the review session emitted its seven-lens verdict
 // (the "## Review:" report header — BEH-525), so Run can tell a completed review
 // from one cut short before the report (e.g. an OOM mid-gate). A stream that never

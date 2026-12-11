@@ -375,6 +375,11 @@ loop:
      falling through to fail-closed. The cheapest incompleteness class to recover — mirrors the
      OOM / conflict-resolution re-launch pattern; a persistent no-verdict still fails closed and
      keeps the worktree. (An OOM 137, a cap abort, a dirty tree, or a red gate are NOT eligible.)
+     A session that exited non-zero on an API transport error (#486, ADR-0079: the API host
+     unreachable or 5xx after the CLI spent its own retries) takes the same re-launch, after
+     the harness waits, with a bounded backoff, for api.anthropic.com to resolve. If it never
+     does, or the attempts run out on the same error, a clean, gate-green tip is recorded as the
+     verified handoff (ADR-0062), so the next dispatch starts at review.
   if a gate is RED over a clean tree, whether over a commit the review session ITSELF made (HEAD moved
      during the session) (#111) or over the implementation's handoff the review made no commit on (#400):
      re-launch the review once (`review-gatefix`), handed the failing gate's name, the tail of its

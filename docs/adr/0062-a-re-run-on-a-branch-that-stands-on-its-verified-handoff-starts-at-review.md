@@ -33,6 +33,8 @@ session and starts at review.**
    failed verification leaves no record. Nor does one that exited 0 but left
    work uncommitted, which the harness commits as a checkpoint for review to
    take on (ADR-0071).
+   A review the API transport kept from its verdict over a clean, gate-green tip
+   writes the record too, at that tip, as "review pending" (ADR-0079).
 2. **The skip** runs after the claim and before provisioning. It reads the
    record and then git itself, as ADR-0016 requires, and holds only when:
    - the worktree exists, is clean, and its branch is ahead of `origin/main`;

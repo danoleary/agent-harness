@@ -202,6 +202,10 @@ type Remote interface {
 	// SentryIssue reads one cited Sentry issue and its recommended event with the
 	// host's SENTRY_AUTH_TOKEN, which never enters the sandbox (ADR-0041).
 	SentryIssue(sentry.Ref) (sentry.Issue, error)
+	// AwaitAPI blocks until the host the sandboxed CLI calls resolves again, with
+	// a bounded backoff, and errors when it never did (#486). A Stage calls it
+	// before re-launching a session the API transport cut short.
+	AwaitAPI() error
 }
 
 // Findings is the tracker port plus the three findings-dropbox operations that

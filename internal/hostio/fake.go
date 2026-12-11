@@ -89,6 +89,8 @@ type Fake struct {
 	// set, fails every read, as a missing token does.
 	SentryIssues map[string]sentry.Issue
 	SentryErr    error
+	// APIErr is what AwaitAPI returns (nil = the API host resolves).
+	APIErr error
 
 	// --- tracker ---
 
@@ -245,6 +247,11 @@ func (f *Fake) EditPR(number int, title, body string) error {
 	}
 	f.PREdits = append(f.PREdits, PREdit{Number: number, Title: title, Body: body})
 	return nil
+}
+
+func (f *Fake) AwaitAPI() error {
+	f.record("await-api")
+	return f.APIErr
 }
 
 func (f *Fake) PRExists() bool                 { f.record("pr-exists"); return f.PRThere }
