@@ -26,7 +26,9 @@ envelope is harness-owned and non-overridable and the body is Consumer-supplied.
 - **Envelope (harness):** injected ticket context, the findings-dropbox protocol,
   the tracker-off steer, the branch/handoff contract, the sandbox bash-quirk steer,
   the background-wait steer (rely on a background command's completion notice, never
-  a `tail -f` Monitor source; #426),
+  a `tail -f` Monitor source; #426), the gate-before-commit steer on every Stage
+  that hands off a commit (a commit that depends on a gate never goes in the same
+  parallel batch as that gate; read the result, then commit; #494),
   and — for the retrospective — the **sanitize rule** (Harness findings carry
   failure-class + harness-side detail only, never Consumer source/secrets; ADR-0011).
 - **Body (Consumer):** `.agent-harness/prompts/{implement,review,retro}.md` — which
