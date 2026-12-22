@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-24
 - Amends: ADR-0048 (what the red-base check runs over origin/main alone)
+- Extended by: ADR-0081 (the base gate runs `base_command` before a session)
 
 ## Context
 

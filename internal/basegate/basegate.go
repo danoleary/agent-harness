@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/danoleary/agent-harness/internal/config"
@@ -85,23 +86,50 @@ func (v Verdicts) Write(sha string, verdict Verdict) (Verdict, error) {
 	if err != nil {
 		return verdict, err
 	}
+	return verdict, v.writeAtomic(sha, raw)
+}
+
+// writeAtomic writes raw to name in the record's dir through a rename.
+func (v Verdicts) writeAtomic(name string, raw []byte) error {
 	if err := os.MkdirAll(v.dir, 0o755); err != nil {
-		return verdict, err
+		return err
 	}
-	tmp, err := os.CreateTemp(v.dir, sha+".*.tmp")
+	tmp, err := os.CreateTemp(v.dir, name+".*.tmp")
 	if err != nil {
-		return verdict, err
+		return err
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		tmp.Close()
 		os.Remove(tmp.Name())
-		return verdict, err
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmp.Name())
-		return verdict, err
+		return err
 	}
-	return verdict, os.Rename(tmp.Name(), filepath.Join(v.dir, sha))
+	return os.Rename(tmp.Name(), filepath.Join(v.dir, name))
+}
+
+// lastGreenFile names the base the ticket loop last gated green, beside the
+// per-SHA verdicts; no SHA is spelled that way, so it never reads as one.
+const lastGreenFile = "last-green"
+
+// LastGreen is the base the ticket loop last gated green before a session, empty
+// when there is none. A changed-scope Gate runs on the next untouched base over
+// what main changed since it (#497).
+func (v Verdicts) LastGreen() string {
+	raw, err := os.ReadFile(filepath.Join(v.dir, lastGreenFile))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// MarkLastGreen records sha as the base the ticket loop last gated green. Two
+// loop instances that gate two bases at once may leave the older one: the next
+// base's diff then reaches further back, which checks more, not less.
+func (v Verdicts) MarkLastGreen(sha string) error {
+	return v.writeAtomic(lastGreenFile, []byte(sha+"\n"))
 }
 
 // toldGreenDir holds one mark per open base-gates-red finding a green base was

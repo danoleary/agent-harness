@@ -50,3 +50,24 @@ func TestToldGreenIsRecordedPerFinding(t *testing.T) {
 		t.Error("the mark must not read as a verdict for the base it names")
 	}
 }
+
+// The last green base is kept apart from the per-SHA verdicts: it never reads as
+// one, and none is recorded until a base is marked (#497).
+func TestLastGreenIsTheBaseMarkedLast(t *testing.T) {
+	v := In(t.TempDir(), time.Now)
+	if got := v.LastGreen(); got != "" {
+		t.Fatalf("LastGreen() = %q before any base was marked, want empty", got)
+	}
+	if err := v.MarkLastGreen("aaa"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.MarkLastGreen("bbb"); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.LastGreen(); got != "bbb" {
+		t.Errorf("LastGreen() = %q, want the base marked last", got)
+	}
+	if got, ok := v.Read("last-green"); ok {
+		t.Errorf("the mark read as a verdict: %+v", got)
+	}
+}

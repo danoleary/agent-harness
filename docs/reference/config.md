@@ -111,7 +111,15 @@ base_command = "cd web && pnpm storybook-gate --files {paths}"
 A gate whose command names `origin/main` and sets no `base_command` is not
 compared on the base: the check logs that it is inconclusive, and the red stays
 the branch's. A base run that passes but reports it ran zero tests is
-inconclusive too (ADR-0072). Every other run of the gate uses `command`.
+inconclusive too (ADR-0072).
+
+The implementation stage's base gate, which gates the untouched base before the
+session, runs `base_command` too. There `{paths}` is the paths `main` changed
+since the last base the loop gated green, so the gate checks the commits that
+landed since then. A diff-scoped gate with no `base_command`, or on the first
+base the harness gates, is logged `skipped: vacuous on base` and is not counted
+as passed. A gate that passes there but reports it ran zero tests is logged as
+vacuous too (ADR-0081). Every other run of the gate uses `command`.
 
 A red gate whose log shows an environment failure (the test browser closing, a
 test timeout, a Vite re-optimise and reload, a memory kill, a download failure)

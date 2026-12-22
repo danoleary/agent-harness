@@ -89,3 +89,4 @@ catches a duplicate there.
 - [ADR-0079](0079-an-api-transport-error-is-infrastructure-not-a-failed-session.md): An API transport error is infrastructure, not a failed session
 - [ADR-0080](0080-the-session-cap-is-not-charged-for-api-retry-backoff.md): The session cap is not charged for api_retry backoff
 - [ADR-0081](0081-a-follow-up-already-filed-for-the-ticket-is-not-filed-again.md): A follow-up already filed for the ticket is not filed again
+- [ADR-0081](0081-a-changed-scope-gate-is-gated-on-the-base-over-what-main-changed-since-the-last-green-base.md): A changed-scope gate is gated on the base over what main changed since the last green base

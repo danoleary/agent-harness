@@ -144,6 +144,12 @@ for 30 minutes, so a gate that flaked on both runs is gated again after that. Th
 running loop keeps idling on the hold it recorded until the re-check time, so
 restart it too.
 
+A gate scoped by the diff against origin/main (its command names
+`origin/main`, or it sets `base_command`) selects nothing on the untouched base.
+The base gate runs its `base_command` over the paths `main` changed since the
+last base it gated green, or skips it as vacuous; a green base with any gate it
+could not check says which (#497, ADR-0081).
+
 Base gating fails open: when the harness can't gate the base, or can't record
 what it found, it warns and dispatches rather than hold a ticket on a guess.
 
@@ -152,6 +158,10 @@ what it found, it warns and dispatches rather than hold a ticket on a guess.
 | `⚠ could not read the base SHA (…) — dispatching without gating the base` | git could not read the fresh worktree's `HEAD` | nothing for this ticket; if it repeats, check the worktree with `git -C <path> rev-parse HEAD` |
 | `⚠ base gate "…" failed environmentally (exit N: an OOM-kill, a failed launch, its cap or a failed package-manager download)` | the gate was killed or never started, or Corepack could not download the package manager on its run and its re-run (#470), so its red says nothing about the base. The PR loop and pr-fix log the same with their own prefix and keep the red re-gate as the branch's | nothing, unless it repeats: then give Docker more memory, or raise the gate cap |
 | `⚠ base gate "…" failed environmentally on its re-run (exit N) — the red is unconfirmed` | the first run was red, and the confirming re-run was killed or never started | the same |
+| `base gate "…" skipped: vacuous on base` | the gate is scoped by the diff against origin/main, which is empty on the untouched base, so it would run nothing and pass there. It sets no `base_command`, or there is no earlier green base (or no change since it) to run that over. It is not run, and not counted as passed (#497, ADR-0081) | give the gate a `base_command` that takes `{paths}` ([config](config.md#gates)); the base after the first green one then runs it over what `main` changed since |
+| `base gate "…" ran no tests on the base: vacuous on base, not passed` | the gate passed on the untouched base, but its log says it ran zero tests (`0 tests ran`, `Ran 0 tests`): it is diff-scoped behind a wrapper | make the command name `origin/main` or give it a `base_command`, so the base gate knows it is diff-scoped |
+| `✓ base <sha> passes its gates it could check — not checked on it: …` | the base is green, but the gates named were skipped or ran nothing on it, so a red in them is not caught before the session | the same, per gate |
+| `⚠ could not record the last green base (…)` | the `last-green` file under `.agent-harness/locks/base-gates/` could not be written, so the next base runs its diff-scoped gates over a diff from an older green base, or skips them | nothing urgent; check that directory is writable |
 | `⚠ could not record the base verdict (…)` | the verdict file under `.agent-harness/locks/base-gates/` could not be written | nothing urgent: the next ticket (or PR loop run) on this base gates it again. Check that directory is writable |
 | `⚠ could not write the red-base finding (…)` | the `base-gates-red` finding could not be written to the findings dropbox, so no issue is filed for the red base | the hold still applies; repair `main` yourself, and check the run's log dir is writable |
 | `⚠ could not look for an open base-gates-red finding to say the base is green (…)` | the base gated green, but the tracker could not be reached or its open findings listed, so no stale red-base issue was told | close the open `base-gates-red` issue yourself once `main` is green |

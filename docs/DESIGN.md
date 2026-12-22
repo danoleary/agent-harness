@@ -323,6 +323,11 @@ loop:
   # post_create runs on EVERY pass, not just a fresh worktree: a resumed tree is routinely stripped of deps
   # (handoff strip BEH-412 / OOM-killed install BEH-523) while still looking ready, so it must be idempotent (BEH-796)
 
+  base gate: an untouched base runs every Gate before the session; red twice -> BaseRed  // #125, ADR-0036
+    a gate scoped by the diff against origin/main runs its base_command over what main   // #497, ADR-0081
+      changed since the last green base; no base_command or no earlier green base ->
+      "skipped: vacuous on base", and a gate that ran 0 tests is vacuous, not passed
+
   --- implementation: /tdd (sandbox, 30 min cap) ---
   run: claude -p "/tdd Work on BEH-NNN. The worktree at <worktrees_dir>/beh-nnn on <branch_prefix>/beh-nnn already exists — cd in; do NOT run new-worktree.sh. <injected ticket context>"
   impl OK <=> worktree exists AND <branch_prefix>/beh-nnn has >=1 commit ahead of merge-base(origin/main)
