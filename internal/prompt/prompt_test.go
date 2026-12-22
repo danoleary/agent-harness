@@ -259,6 +259,32 @@ func TestImplementInlinesSubIssueSpecs(t *testing.T) {
 	}
 }
 
+// #498: an umbrella whose children are partly merged told the session to
+// implement every child, merged ones included. A child the tracker reports done
+// is listed as done, without its spec, so the session implements only the rest.
+func TestImplementMarksDoneSubIssuesAsDone(t *testing.T) {
+	umbrella := ticket.Ticket{
+		Identifier:  "#490",
+		Title:       "Umbrella",
+		Description: "Batch two changes.",
+		SubIssues: []ticket.SubIssue{
+			{Identifier: "#491", Title: "merged child", Description: "The merged child's spec.", Done: true},
+			{Identifier: "#492", Title: "open child", Description: "The open child's spec."},
+		},
+	}
+	p := bImpl(t, umbrella, "gh-490")
+
+	if !strings.Contains(p, "### #491: merged child (done") {
+		t.Error("prompt does not mark the completed sub-issue done")
+	}
+	if strings.Contains(p, "The merged child's spec.") {
+		t.Error("prompt still inlines the completed sub-issue's spec for the session to implement")
+	}
+	if !strings.Contains(p, "### #492: open child\n\nThe open child's spec.") {
+		t.Error("prompt must still inline the open sub-issue's spec")
+	}
+}
+
 // An ordinary ticket with no sub-issues must read exactly as before — no empty
 // umbrella header, no dangling "sub-issue" steer.
 func TestImplementOmitsSubIssueSectionWhenNone(t *testing.T) {

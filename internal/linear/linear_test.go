@@ -90,7 +90,9 @@ func TestFetchTicketParsesSubIssues(t *testing.T) {
 			"children": map[string]any{
 				"nodes": []any{
 					map[string]any{"identifier": "BEH-293", "title": "no-forced-open-modal rule", "description": "Forbid open={true}."},
-					map[string]any{"identifier": "BEH-381", "title": "story-module boundary", "description": "Import via the seam."},
+					map[string]any{"identifier": "BEH-381", "title": "story-module boundary", "description": "Import via the seam.", "state": map[string]any{"type": "completed"}},
+					// #498: canceled is closed, not done.
+					map[string]any{"identifier": "BEH-382", "title": "dropped", "description": "Not wanted.", "state": map[string]any{"type": "canceled"}},
 				},
 			},
 		},
@@ -102,7 +104,8 @@ func TestFetchTicketParsesSubIssues(t *testing.T) {
 	}
 	want := []ticket.SubIssue{
 		{Identifier: "BEH-293", Title: "no-forced-open-modal rule", Description: "Forbid open={true}."},
-		{Identifier: "BEH-381", Title: "story-module boundary", Description: "Import via the seam."},
+		{Identifier: "BEH-381", Title: "story-module boundary", Description: "Import via the seam.", Done: true},
+		{Identifier: "BEH-382", Title: "dropped", Description: "Not wanted."},
 	}
 	if !reflect.DeepEqual(got.SubIssues, want) {
 		t.Errorf("SubIssues = %+v, want %+v", got.SubIssues, want)

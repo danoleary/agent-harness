@@ -150,6 +150,11 @@ func Run(d Deps) stages.Result {
 		d.Log.Event("pipeline — implementation skipped the ticket as already merged on main in " + impl.ResolvedBy + "; no session ran, so skipping the rest of the slice, retrospective included (#331)")
 		return impl
 	}
+	// Nor did an umbrella whose every sub-issue is done (#498).
+	if impl.Disposition == stages.ChildrenResolved {
+		d.Log.Event("pipeline — implementation skipped the umbrella as resolved by its sub-issues (" + impl.ResolvedWhy + "); no session ran, so skipping the rest of the slice, retrospective included (#498)")
+		return impl
+	}
 	// A spending cap that aborted implementation is still in force seconds later: a
 	// retrospective launched into it dies the same way and mines nothing (#407,
 	// ADR-0067). The loop backs off until the reset, and the capped transcript stays

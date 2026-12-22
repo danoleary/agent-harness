@@ -152,15 +152,8 @@ func recordNoWork(cfg config.Config, log *runlog.Logger, args Args, wt gitpkg.Wo
 // against the origin/main wt reads, resolved on main by resolvedBy for the
 // reason why when it is set, and narrates what selection will now wait for.
 func writeNoWork(cfg config.Config, log *runlog.Logger, args Args, wt gitpkg.Worktree, resolvedBy, why string) {
-	records := nowork.For(cfg)
-	base, err := wt.RefSHA(gitpkg.BaseRef)
-	if err != nil {
-		log.Event("⚠ could not read origin/main to record that the run found no work (" + err.Error() + ") — the next poll may dispatch " + args.Identifier + " again")
-		records.Clear(args.Identifier)
-		return
-	}
-	if err := records.WriteResolved(args.Identifier, base, args.Selected, resolvedBy, why); err != nil {
-		log.Event("⚠ could not record that the run found no work (" + err.Error() + ") — the next poll may dispatch " + args.Identifier + " again")
+	base, ok := storeNoWork(cfg, log, args, wt, resolvedBy, why)
+	if !ok {
 		return
 	}
 	if resolvedBy != "" {
@@ -168,6 +161,34 @@ func writeNoWork(cfg config.Config, log *runlog.Logger, args Args, wt gitpkg.Wor
 		return
 	}
 	log.Event("tdd · the session ran to completion with no work against origin/main " + base[:min(12, len(base))] + " — " + args.Identifier + " is not dispatched again until main moves or the ticket changes (#330)")
+}
+
+// storeNoWork writes the no-work record writeNoWork narrates, and returns the
+// origin/main SHA it was written against; ok is false, narrated, when it could
+// not be written.
+func storeNoWork(cfg config.Config, log *runlog.Logger, args Args, wt gitpkg.Worktree, resolvedBy, why string) (base string, ok bool) {
+	records := nowork.For(cfg)
+	base, err := wt.RefSHA(gitpkg.BaseRef)
+	if err != nil {
+		log.Event("⚠ could not read origin/main to record that the run found no work (" + err.Error() + ") — the next poll may dispatch " + args.Identifier + " again")
+		records.Clear(args.Identifier)
+		return "", false
+	}
+	if err := records.WriteResolved(args.Identifier, base, args.Selected, resolvedBy, why); err != nil {
+		log.Event("⚠ could not record that the run found no work (" + err.Error() + ") — the next poll may dispatch " + args.Identifier + " again")
+		return "", false
+	}
+	return base, true
+}
+
+// childrenResolved is the done children's keys an umbrella's ChildrenResolved
+// skip names, e.g. "#491, #492" (#498).
+func childrenResolved(t ticket.Ticket) string {
+	keys := make([]string, 0, len(t.SubIssues))
+	for _, s := range t.SubIssues {
+		keys = append(keys, s.Identifier)
+	}
+	return strings.Join(keys, ", ")
 }
 
 // priorResolved is the verdict of key's last run when it found the ticket
@@ -411,6 +432,26 @@ func Implementation(h hostio.Host, cfg config.Config, log *runlog.Logger, args A
 				writeNoWork(cfg, log, args, h.Worktree(), merged.SHA, merged.Subject)
 			}
 			return Result{OK: true, Disposition: AlreadyOnMain, ResolvedBy: merged.SHA, ResolvedWhy: merged.Subject}
+		}
+		// An umbrella whose every sub-issue the tracker reports done has had all its
+		// work merged under the children's own numbers. A session would spend a
+		// provision, a base gate and a sandbox to confirm that and stop (#498), so
+		// none of them runs. The tracker's state is a human's record of the
+		// children, not a guess from main, so --force is the only override.
+		if t.ChildrenDone() {
+			children := childrenResolved(t)
+			log.Event(fmt.Sprintf(
+				"skipped %s — an umbrella whose every sub-issue is done in the tracker (%s); recommending close, re-run with --force to dispatch anyway (#498)",
+				args.Identifier, children,
+			))
+			// Selection passes over the ticket until main moves or the ticket
+			// changes, so each poll does not dispatch it into this skip again.
+			if args.Selected != "" {
+				if _, ok := storeNoWork(cfg, log, args, h.Worktree(), "", ""); ok {
+					log.Event("tdd · " + args.Identifier + " is not dispatched again until main moves or the ticket changes (#498)")
+				}
+			}
+			return Result{OK: true, Disposition: ChildrenResolved, ResolvedWhy: children}
 		}
 	}
 

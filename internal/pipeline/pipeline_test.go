@@ -607,6 +607,26 @@ func TestRunEndsTheSliceAtATicketAlreadyMergedOnMain(t *testing.T) {
 	}
 }
 
+// #498: an umbrella the implementation stage skipped because every child is
+// done launched no session, so the slice ends there as for AlreadyOnMain. It
+// exits 0 and carries ChildrenResolved and the children to the loop.
+func TestRunEndsTheSliceAtAnUmbrellaWhoseChildrenAreDone(t *testing.T) {
+	r := &recorder{}
+	out := Run(Deps{
+		FetchMain:      func() error { return nil },
+		Implementation: r.stage("impl", stages.Result{OK: true, Disposition: stages.ChildrenResolved, ResolvedWhy: "#491, #492"}),
+		Review:         r.stage("review", stages.Result{OK: true}),
+		Retrospective:  r.stage("retro", stages.Result{OK: true}),
+		Log:            r,
+	})
+	if want := []string{"impl"}; !reflect.DeepEqual(r.order, want) {
+		t.Errorf("stage order = %v, want %v (no session ran: no review, no retrospective)", r.order, want)
+	}
+	if out.ExitCode() != 0 || out.Disposition != stages.ChildrenResolved || out.ResolvedWhy != "#491, #492" {
+		t.Errorf("out = %+v, want an exit-0 ChildrenResolved carrying the children", out)
+	}
+}
+
 // #329: an implementation that found the ticket already resolved on main handed
 // nothing off, so review is skipped, but the slice did its job: it exits 0 and
 // carries ResolvedOnMain, with the commit and reason, to the loop.
@@ -773,6 +793,7 @@ func TestRunVacatesTheWorktreeOnEveryReturn(t *testing.T) {
 		{"no retro step", []stages.Result{{OK: true}}, false, []string{"impl", "review", "vacate"}},
 		{"a red base", []stages.Result{{Disposition: stages.BaseRed}}, true, []string{"impl", "vacate"}},
 		{"already on main", []stages.Result{{Disposition: stages.AlreadyOnMain}}, true, []string{"impl", "vacate"}},
+		{"children resolved", []stages.Result{{Disposition: stages.ChildrenResolved}}, true, []string{"impl", "vacate"}},
 		{"a cap abort", []stages.Result{{Disposition: stages.CapAborted}}, true, []string{"impl", "vacate"}},
 		{"an interruption", []stages.Result{interruptedBy143(t)}, true, []string{"impl", "vacate"}},
 		{"a re-attempt", []stages.Result{{Retryable: true}, {OK: true}}, true, []string{"impl", "vacate", "impl", "review", "retro", "vacate"}},

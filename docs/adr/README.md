@@ -92,3 +92,4 @@ catches a duplicate there.
 - [ADR-0082](0082-a-changed-scope-gate-is-gated-on-the-base-over-what-main-changed-since-the-last-green-base.md): A changed-scope gate is gated on the base over what main changed since the last green base
 - [ADR-0083](0083-a-cleared-branch-the-network-kept-from-origin-only-lands-on-the-next-run.md): A cleared branch the network kept from origin only lands on the next run
 - [ADR-0084](0084-a-ci-fix-gate-killed-twice-is-inconclusive-and-ci-judges-it.md): A CI fix's gate killed twice is inconclusive, and the PR's CI judges it
+- [ADR-0084](0084-an-umbrella-whose-sub-issues-are-all-done-is-not-dispatched.md): An umbrella whose sub-issues are all done is not dispatched

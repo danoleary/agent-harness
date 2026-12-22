@@ -66,7 +66,7 @@ func NewClient(t Transport, opts Options) *Client {
 // fetchTicketQuery pulls the ticket plus its child sub-issues (BEH-619). An
 // umbrella/batch ticket defers its real work to children; the sandbox can't reach
 // Linear (ADR-0002), so the host fetches each child's title + body here and the
-// prompt inlines them. The children list is bounded (first: 50) — far beyond any
+// prompt inlines them. Each child's state type says whether it is done (#498). The children list is bounded (first: 50) — far beyond any
 // real umbrella's fan-out, but a hard cap so a pathological parent can't balloon
 // the prompt.
 const fetchTicketQuery = `
@@ -86,6 +86,9 @@ const fetchTicketQuery = `
 					identifier
 					title
 					description
+					state {
+						type
+					}
 				}
 			}
 		}
@@ -227,6 +230,9 @@ func (c *Client) FetchTicket(identifier string) (ticket.Ticket, error) {
 					Identifier  string `json:"identifier"`
 					Title       string `json:"title"`
 					Description string `json:"description"`
+					State       *struct {
+						Type string `json:"type"`
+					} `json:"state"`
 				} `json:"nodes"`
 			} `json:"children"`
 		} `json:"issue"`
@@ -257,6 +263,7 @@ func (c *Client) FetchTicket(identifier string) (ticket.Ticket, error) {
 				Identifier:  c.Identifier,
 				Title:       c.Title,
 				Description: c.Description,
+				Done:        c.State != nil && c.State.Type == "completed",
 			})
 		}
 	}

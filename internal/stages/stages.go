@@ -330,6 +330,16 @@ const (
 	// attempt, the worktree is kept, and the loop releases the claim and works the
 	// PR again on its next tick.
 	CIAuthFailed
+	// ChildrenResolved — the ticket is an umbrella whose every sub-issue the
+	// tracker reports done, so the implementation stage launched no session
+	// (#498). Its work landed under the children's own numbers, and a session
+	// would only confirm that and stop as ResolvedOnMain, after a provision and a
+	// base gate. Only the implementation stage produces it, OK, before the claim
+	// and the worktree, with the children named in ResolvedWhy. As for
+	// AlreadyOnMain, the pipeline ends the slice there, the loop keeps the claim,
+	// labels the ticket blocked and comments the children for a human to close
+	// it, and the breaker stays blind.
+	ChildrenResolved
 )
 
 func (d Disposition) String() string {
@@ -362,6 +372,8 @@ func (d Disposition) String() string {
 		return "session-blocked"
 	case CIAuthFailed:
 		return "ci-watch-auth-failed"
+	case ChildrenResolved:
+		return "children-resolved"
 	default:
 		return "no-pr"
 	}
@@ -411,7 +423,8 @@ type Result struct {
 	// ResolvedBy is the full SHA of the origin/main commit that already fixes the
 	// ticket, and ResolvedWhy the session's reason, when Disposition is
 	// ResolvedOnMain (#329), or the commit's subject when it is AlreadyOnMain
-	// (#331); empty otherwise.
+	// (#331), or the done children's keys when it is ChildrenResolved (#498);
+	// empty otherwise.
 	ResolvedBy  string
 	ResolvedWhy string
 	// BlockedWhy is the session's reason, and BlockedQuestions what it asks a

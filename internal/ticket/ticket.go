@@ -274,4 +274,24 @@ type SubIssue struct {
 	Identifier  string
 	Title       string
 	Description string
+	// Done is set when the tracker reports the child completed: merged or
+	// resolved, not canceled (#498). The prompt marks a done child as such, and
+	// an umbrella whose every child is done is not dispatched.
+	Done bool
+}
+
+// ChildrenDone reports whether t is an umbrella whose every sub-issue the
+// tracker reports done (#498). Its work has all landed under the children's own
+// numbers, so a session would only confirm that and stop. False for a ticket
+// with no sub-issues.
+func (t Ticket) ChildrenDone() bool {
+	if len(t.SubIssues) == 0 {
+		return false
+	}
+	for _, s := range t.SubIssues {
+		if !s.Done {
+			return false
+		}
+	}
+	return true
 }
