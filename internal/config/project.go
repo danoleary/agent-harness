@@ -258,6 +258,13 @@ type Gate struct {
 	// Empty leaves a red diff-scoped gate's base check inconclusive, and skips the
 	// gate on the untouched base as vacuous.
 	BaseCommand string `toml:"base_command"`
+	// ListCommand prints, without running them, the test files Command will
+	// select, for a gate that selects its tests from the diff. The implementation
+	// and review prompts hand it to the session, which adds every listed file to
+	// its own narrow test run: a test in another directory that imports a changed
+	// module is otherwise first run by the host gate, after review (#496,
+	// ADR-0085). Empty hands the session nothing.
+	ListCommand string `toml:"list_command"`
 }
 
 // SkipsOver reports whether every one of paths matches the gate's SkipWhenOnly.

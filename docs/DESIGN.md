@@ -398,6 +398,10 @@ loop:
      session or the gate, or a gate the shell could not run (#46). The envelope promises every review
      this re-launch, so a Consumer body can drop the heavy suites the host gate repeats anyway; the
      host gate stays the only push authority (ADR-0002).
+     A body that drops a diff-scoped suite leaves the session blind to what it selects, such as a
+     test in another directory that imports a changed module; a gate's `list_command` prints that
+     selection, and the implementation and review envelopes tell the session to run every file it
+     lists (#496, ADR-0085).
   if recommend-close (BEH-603): worktree clean AND `git diff origin/main` is EMPTY
                 // a zero-net-diff branch (the empty-commit BEH-365 produced) — checked before the
                 // gate/review checks, after the clean-tree gate (a dirty tree may hide uncommitted work)
