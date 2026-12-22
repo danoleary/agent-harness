@@ -57,6 +57,12 @@ type baseCheck struct {
 // returns its SHA in GreenAt, for the envelope to say so, and a red one
 // dispatches the repair as before, filing nothing: the ticket is the finding.
 //
+// A Gate scoped by the diff against origin/main selects nothing on the untouched
+// base, so it runs its base_command over what main changed since the last green
+// base, or is skipped and logged as vacuous on base; one that passes having run
+// zero tests is logged vacuous too, and the green line names them (#497,
+// ADR-0082).
+//
 // A red counts only if it is red twice: the Gates run once more over the same
 // base before the verdict is written, and a pass on that re-run records the base
 // green (#189). A green verdict needs no confirming, since a flake can only make
@@ -114,7 +120,11 @@ func checkBase(h hostio.Host, cfg config.Config, log *runlog.Logger, t ticket.Ti
 	}
 
 	log.Event("tdd · gating the untouched base " + short + " before the session, so a red main is not repaired in every branch cut from it (#125)")
-	res := fix.Env{Host: h, Cfg: cfg, Log: log, Who: "tdd"}.Gates(baseGateStep)
+	env := fix.Env{Host: h, Cfg: cfg, Log: log, Who: "tdd"}
+	// A changed-scope Gate selects nothing on the untouched base: it runs over
+	// what main changed since the last green base, or is skipped as vacuous (#497).
+	base := env.UntouchedBase(verdicts.LastGreen())
+	res := env.RunOver(base.Gates, baseGateStep)
 	if res.Environmental() {
 		log.Event(fmt.Sprintf("⚠ base gate %q failed environmentally (exit %d: an OOM-kill, a failed launch, its cap or a failed package-manager download) — that says nothing about the base; dispatching", res.FailedGate, res.Outcome.ExitCode))
 		return baseCheck{}
@@ -122,7 +132,7 @@ func checkBase(h hostio.Host, cfg config.Config, log *runlog.Logger, t ticket.Ti
 	if !res.Green() {
 		log.Event(fmt.Sprintf("tdd ↻ base gate %q is red (exit %d) — re-running the gates once before the base counts as red (#189)", res.FailedGate, res.Outcome.ExitCode))
 		first := res
-		res = fix.Env{Host: h, Cfg: cfg, Log: log, Who: "tdd"}.Gates(baseConfirmStep)
+		res = env.RunOver(base.Gates, baseConfirmStep)
 		if res.Environmental() {
 			log.Event(fmt.Sprintf("⚠ base gate %q failed environmentally on its re-run (exit %d) — the red is unconfirmed; dispatching", res.FailedGate, res.Outcome.ExitCode))
 			return baseCheck{}
@@ -136,7 +146,19 @@ func checkBase(h hostio.Host, cfg config.Config, log *runlog.Logger, t ticket.Ti
 		log.Event("⚠ could not record the base verdict (" + err.Error() + ") — the next ticket on this base gates it again")
 	}
 	if verdict.Green() {
-		log.Event("tdd ✓ base " + short + " passes its gates")
+		vacuous := base.Vacuous
+		for _, g := range env.RanNothing(res, base.Gates) {
+			log.Event(fmt.Sprintf("tdd · base gate %q ran no tests on the base: vacuous on base, not passed (#497)", g))
+			vacuous = append(vacuous, g)
+		}
+		if len(vacuous) == 0 {
+			log.Event("tdd ✓ base " + short + " passes its gates")
+		} else {
+			log.Event("tdd ✓ base " + short + " passes its gates it could check — not checked on it: " + strings.Join(vacuous, ", ") + " (vacuous on base, #497)")
+		}
+		if err := verdicts.MarkLastGreen(sha); err != nil {
+			log.Event("⚠ could not record the last green base (" + err.Error() + ") — the next base runs its changed-scope gates over a diff from an older one, or skips them")
+		}
 		tellBaseRedGreen(h, log, t, verdicts, sha)
 		return green()
 	}

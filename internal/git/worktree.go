@@ -868,7 +868,22 @@ func (w Worktree) DocsOnly(excludedRoots []string) bool {
 // still counts as a change there. An error means the diff could not be read,
 // which a caller treats as grounds to run the gate.
 func (w Worktree) DiffPaths() ([]string, error) {
-	out, err := w.output("git", "-C", w.path, "diff", "--name-only", "--no-renames", "origin/main")
+	return w.diffNames("origin/main")
+}
+
+// DiffPathsSince lists the paths the worktree's HEAD changed since base, from
+// their merge-base (`git diff --name-only base...HEAD`): what main gained since
+// an earlier base, which a changed-scope Gate is run over on the untouched base
+// (#497). A rename lists both ends, as [Worktree.DiffPaths] does. An error means
+// base is not in the repo or the diff could not be read.
+func (w Worktree) DiffPathsSince(base string) ([]string, error) {
+	return w.diffNames(base + "...HEAD")
+}
+
+// diffNames is `git diff --name-only --no-renames rev` in the worktree, one path
+// per entry.
+func (w Worktree) diffNames(rev string) ([]string, error) {
+	out, err := w.output("git", "-C", w.path, "diff", "--name-only", "--no-renames", rev)
 	if err != nil {
 		return nil, err
 	}

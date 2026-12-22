@@ -1064,11 +1064,16 @@ func (e Env) baseGates(wt gitpkg.Worktree, failed config.Gate) ([]config.Gate, b
 	gates := make([]config.Gate, len(e.Cfg.Gates))
 	for i, g := range e.Cfg.Gates {
 		if g.Name == failed.Name {
-			g.Command = strings.ReplaceAll(g.BaseCommand, "{paths}", shellQuote(paths))
+			g.Command = expandPaths(g.BaseCommand, paths)
 		}
 		gates[i] = g
 	}
 	return gates, true
+}
+
+// expandPaths is a base_command with {paths} the given paths, shell-quoted.
+func expandPaths(baseCommand string, paths []string) string {
+	return strings.ReplaceAll(baseCommand, "{paths}", shellQuote(paths))
 }
 
 // shellQuote is paths as bash words, each single-quoted.

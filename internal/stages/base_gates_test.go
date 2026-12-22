@@ -460,3 +460,150 @@ func TestImplementationDispatchesWhenTheBaseCannotBootstrapItsPackageManager(t *
 		t.Errorf("filed = %v, want nothing", h.Filed)
 	}
 }
+
+// herdGates is #497's Consumer: a lint gate that checks the whole tree, and
+// unit and Storybook gates that run only what the diff against origin/main
+// reaches.
+func herdGates() []config.Gate {
+	return []config.Gate{
+		{Name: "lint", Command: "pnpm lint"},
+		{Name: "test-unit", Command: "pnpm test-gate --changed origin/main"},
+		{Name: "test-storybook", Command: "pnpm storybook-gate --changed origin/main"},
+	}
+}
+
+// changedScopeOnBase is #497's shell: a gate run with `--changed origin/main`
+// over the untouched base, where that diff is empty, prints that nothing reaches
+// the diff and exits 0. storyRed is the story main is red in; a run whose
+// command names it fails.
+func changedScopeOnBase(log *runlog.Logger, storyRed string) func(int, hostio.ShellRun) session.Outcome {
+	return func(_ int, run hostio.ShellRun) session.Outcome {
+		if strings.Contains(run.Command, "--changed origin/main") {
+			_ = os.WriteFile(filepath.Join(log.Dir, run.Label+".log"), []byte("no test reaches the diff; 0 tests ran\n"), 0o644)
+			return session.Outcome{}
+		}
+		if storyRed != "" && strings.Contains(run.Command, storyRed) {
+			return session.Outcome{ExitCode: 1, StderrTail: "FAIL " + storyRed}
+		}
+		return session.Outcome{}
+	}
+}
+
+// #497, replayed: the base gate ran herd's two changed-scope gates over the
+// untouched base, where the diff against origin/main is empty. Each ran 0
+// tests, exited 0 and was recorded as a pass, and the run said "base passes its
+// gates" though neither checked anything. Now, with no base_command to run them
+// over, they are not run on the base: the log says each was skipped as vacuous
+// on base, and the green line names them as unchecked.
+func TestTheBaseGateSkipsAChangedScopeGateAsVacuousOnBase(t *testing.T) {
+	h, repo := fresh(t, "#497")
+	h.AgentFn = commitsHandoff(h, repo)
+	cfg := sharedCfg(t)
+	cfg.Gates = herdGates()
+	log := stageLog(t, "#497")
+	h.ShellFn = changedScopeOnBase(log, "")
+
+	res := Implementation(h, cfg, log, Args{Identifier: "#497"})
+
+	if !res.OK {
+		t.Fatalf("a base whose whole-tree gate passes must dispatch, got %+v", res)
+	}
+	if got := gateRuns(h, baseGateStep+"-lint"); got != 1 {
+		t.Errorf("gated lint on the base %d times, want once", got)
+	}
+	for _, g := range []string{"test-unit", "test-storybook"} {
+		if got := gateRuns(h, baseGateStep+"-"+g); got != 0 {
+			t.Errorf("ran changed-scope gate %q on the base %d times, want 0: it selects nothing there", g, got)
+		}
+	}
+	said := narration(t, log)
+	for _, want := range []string{
+		`base gate \"test-unit\" skipped: vacuous on base`,
+		`base gate \"test-storybook\" skipped: vacuous on base`,
+		"passes its gates it could check — not checked on it: test-unit, test-storybook",
+	} {
+		if !strings.Contains(said, want) {
+			t.Errorf("run.jsonl must say %q; got %s", want, said)
+		}
+	}
+}
+
+// The other fix #497 asks for: a changed-scope gate with a base_command runs it
+// on the base over the paths main changed since the last base the loop gated
+// green, so its diff covers the commits that landed since. The first base has
+// none to diff from, so the gate is vacuous there; then a PR lands that breaks
+// a story, and the next base runs that story, finds it red and holds the ticket.
+func TestTheBaseGateRunsABaseCommandOverWhatMainChangedSinceTheLastGreenBase(t *testing.T) {
+	repo := gittest.New(t)
+	cfg := sharedCfg(t)
+	cfg.Gates = herdGates()
+	cfg.Gates[2].BaseCommand = "pnpm storybook-gate --files {paths}"
+
+	first := hostio.NewFake(repo.Checkout(), ticket.Slug("#497"))
+	first.AgentFn = commitsHandoff(first, repo)
+	firstLog := stageLog(t, "#497")
+	first.ShellFn = changedScopeOnBase(firstLog, "web/Board.stories.tsx")
+	if res := Implementation(first, cfg, firstLog, Args{Identifier: "#497"}); !res.OK {
+		t.Fatalf("the first base must dispatch, got %+v", res)
+	}
+	if got := gateRuns(first, baseGateStep+"-test-storybook"); got != 0 {
+		t.Errorf("ran the storybook gate on the first base %d times, want 0: no earlier green base to diff from", got)
+	}
+	if said := narration(t, firstLog); !strings.Contains(said, `base gate \"test-storybook\" skipped: vacuous on base`) {
+		t.Errorf("run.jsonl must call the storybook gate vacuous on the first base; got %s", said)
+	}
+
+	repo.Merge("web/Board.stories.tsx", "export default {}\n", "Break a story")
+
+	second := hostio.NewFake(repo.Checkout(), ticket.Slug("#498"))
+	second.AgentFn = commitsHandoff(second, repo)
+	secondLog := stageLog(t, "#498")
+	second.ShellFn = changedScopeOnBase(secondLog, "web/Board.stories.tsx")
+	res := Implementation(second, cfg, secondLog, Args{Identifier: "#498"})
+
+	if res.OK || res.Disposition != BaseRed {
+		t.Fatalf("a main red in a story must hold the ticket at the base gate, got %+v", res)
+	}
+	var story string
+	for _, s := range second.Shells {
+		if s.Label == baseGateStep+"-test-storybook" {
+			story = s.Command
+		}
+	}
+	if want := "pnpm storybook-gate --files 'web/Board.stories.tsx'"; story != want {
+		t.Errorf("base storybook command = %q, want %q", story, want)
+	}
+	if got := gateRuns(second, baseGateStep+"-test-unit"); got != 0 {
+		t.Errorf("ran the unit gate, which has no base_command, on the base %d times, want 0", got)
+	}
+}
+
+// A gate can be changed-scope behind a wrapper the harness cannot see through
+// (`make test-changed`). When its base run passes but its log says it ran zero
+// tests, the run says that gate was vacuous on the base, not that it passed.
+func TestTheBaseGateCallsAGateThatRanNoTestsVacuous(t *testing.T) {
+	h, repo := fresh(t, "#497")
+	h.AgentFn = commitsHandoff(h, repo)
+	cfg := sharedCfg(t)
+	cfg.Gates = []config.Gate{{Name: "lint", Command: "pnpm lint"}, {Name: "unit", Command: "make test-changed"}}
+	log := stageLog(t, "#497")
+	h.ShellFn = func(_ int, run hostio.ShellRun) session.Outcome {
+		if strings.Contains(run.Command, "test-changed") {
+			_ = os.WriteFile(filepath.Join(log.Dir, run.Label+".log"), []byte("Ran 0 tests in 0.000s\n\nOK\n"), 0o644)
+		}
+		return session.Outcome{}
+	}
+
+	if res := Implementation(h, cfg, log, Args{Identifier: "#497"}); !res.OK {
+		t.Fatalf("want the ticket dispatched, got %+v", res)
+	}
+	said := narration(t, log)
+	for _, want := range []string{
+		`base gate \"unit\" ran no tests on the base: vacuous on base, not passed`,
+		"not checked on it: unit",
+	} {
+		if !strings.Contains(said, want) {
+			t.Errorf("run.jsonl must say %q; got %s", want, said)
+		}
+	}
+}
