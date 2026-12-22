@@ -135,10 +135,19 @@ check exits non-zero without that report, or its output names a missing module
 exit 0. A worktree the retrospective re-creates from its branch (#384) has no
 ignored files, so a check that needs installed dependencies crashes there.
 
+A check hook that runs the project's whole gate (`pnpm run check`, say) needs
+the same guard (#492). Its steps can be heavy: a type-aware lint step was
+killed by the kernel out of memory in the sandbox, and the hook reported a lint
+failure. Treat a step killed by a signal (exit 137 for SIGKILL, 143 for
+SIGTERM, or output naming the signal) as a crash: print it as an environment
+fault and exit 0. Block only on the tool's own findings.
+
 The read-only prompts also tell the session that a hook's instruction to
-format, fix or commit does not apply to it (#409), so a hook that reads neither
-variable no longer moves it to write. It still blocks the turn end, though,
-until the hook gets the guard.
+format, lint, fix or commit does not apply to it (#409, #492), so a hook that
+reads neither variable no longer moves it to write. It still blocks the turn
+end, though, until the hook gets the guard, and that guard is a line in the
+project's hook: the retrospective files such a hook to the project, not the
+harness.
 
 ## `agent-harness start` and `watch`
 

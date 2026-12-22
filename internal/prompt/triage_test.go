@@ -41,12 +41,17 @@ func TestTriagePromptCarriesTheContract(t *testing.T) {
 // re-commit, even over a check that crashed rather than found drift. The
 // envelope says such an instruction does not reach a session that must not
 // write, and names what it is told instead: a hook's report, not a task.
+//
+// #492: in herd a retrospective's check Stop hook ran the full `pnpm run check`,
+// the type-aware lint step was SIGKILLed (out of memory), and the hook told the
+// session to fix lint and re-commit. A step killed by a signal is a crash too,
+// and the envelope names it as one, beside a lint step's finding.
 func TestReadOnlyPromptsOverruleAHookThatAsksForAWrite(t *testing.T) {
 	for name, p := range map[string]string{
 		"retrospective": For(Retrospective, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: testPrefix}),
 		"triage":        For(Triage, Context{Ticket: ticket.Ticket{Identifier: "#12", Title: "Add a flag"}, Tracker: "github"}),
 	} {
-		for _, want := range []string{"Stop hook", "does not apply to this session", "HARNESS_SESSION_READ_ONLY"} {
+		for _, want := range []string{"Stop hook", "lint", "does not apply to this session", "HARNESS_SESSION_READ_ONLY", "killed by a signal", "SIGKILL"} {
 			if !strings.Contains(p, want) {
 				t.Errorf("%s prompt is missing %q:\n%s", name, want, p)
 			}
@@ -54,5 +59,19 @@ func TestReadOnlyPromptsOverruleAHookThatAsksForAWrite(t *testing.T) {
 	}
 	if p := For(Implement, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: testPrefix}); strings.Contains(p, "does not apply to this session") {
 		t.Error("the implementation session writes the handoff; its hooks' instructions are its own")
+	}
+}
+
+// #492: a retrospective filed the same Consumer Stop hook that never reads
+// HARNESS_SESSION_READ_ONLY to the harness seven times, though the fix is a line
+// in the project's hook that no harness ticket can make. The retrospective is
+// told such a hook is the project's to fix; triage files no findings.
+func TestRetrospectiveFilesAHookThatDoesNotStandDownToTheProject(t *testing.T) {
+	p := For(Retrospective, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: testPrefix})
+	if !strings.Contains(p, "a project hook that does not stand down") || !strings.Contains(p, "`\"project\"`") {
+		t.Errorf("retrospective prompt does not route a hook that ignores the read-only flag to the project:\n%s", p)
+	}
+	if p := For(Triage, Context{Ticket: ticket.Ticket{Identifier: "#12", Title: "Add a flag"}, Tracker: "github"}); strings.Contains(p, "a project hook that does not stand down") {
+		t.Error("triage files no findings; the audience rule is the retrospective's")
 	}
 }
