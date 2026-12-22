@@ -168,3 +168,34 @@ func TestImplementationIgnoresABlockedMarkerAnEarlierRunLeft(t *testing.T) {
 		t.Errorf("a stale marker blocked the second run: got %+v", res)
 	}
 }
+
+// #491, replayed: the first session of #491 asked for a follow-up and the harness
+// filed it. The ticket was dispatched again, and the resumed session, which could
+// not see that ticket, asked for it again under a reworded title. Now the
+// implementation prompt lists the follow-ups already filed for the ticket and says
+// not to ask for them again; a ticket with none gets no such section.
+func TestImplementationListsTheFollowUpsAlreadyFiledForTheTicket(t *testing.T) {
+	for name, filed := range map[string][]string{
+		"filed": {"Move the PR loop onto the new tracker port", "Document the port"},
+		"none":  nil,
+	} {
+		h, repo := fresh(t, "#491")
+		h.FollowUps = filed
+		h.AgentFn = commitsHandoff(h, repo)
+
+		Implementation(h, stageCfg(), stageLog(t, "#491"), Args{Identifier: "#491"})
+
+		if len(h.Agents) != 1 {
+			t.Fatalf("%s: runs = %v, want one session", name, labels(h.Agents))
+		}
+		p := h.Agents[0].Prompt
+		if got := strings.Contains(p, "already filed these follow-ups for this ticket"); got != (filed != nil) {
+			t.Errorf("%s: prompt lists filed follow-ups = %v, want %v:\n%s", name, got, filed != nil, p)
+		}
+		for _, title := range filed {
+			if !strings.Contains(p, "\n  - "+title) {
+				t.Errorf("%s: prompt does not list %q:\n%s", name, title, p)
+			}
+		}
+	}
+}

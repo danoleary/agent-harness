@@ -21,6 +21,11 @@ const (
 	AudienceHarness Audience = "harness"
 )
 
+// KindFollowUp is the Kind of a follow-up ticket an implementation session
+// asked for in its blocked marker (ADR-0070). The filer skips one that reads as
+// a twin of a follow-up the same ticket already filed (#491).
+const KindFollowUp = "follow-up"
+
 // Finding is a finding a session dropped into the dropbox.
 type Finding struct {
 	Title string `json:"title"`

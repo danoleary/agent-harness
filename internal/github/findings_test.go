@@ -75,7 +75,7 @@ func TestSearchFindingsScopedToLabel(t *testing.T) {
 	tr, _ := fakeTransport(map[string]any{
 		searchPath: []any{
 			map[string]any{"number": 50, "title": "Keyed finding", "body": "text\n\n<!-- finding-key: race-x -->"},
-			map[string]any{"number": 51, "title": "Unkeyed finding", "body": "no marker"},
+			map[string]any{"number": 51, "title": "Unkeyed finding", "body": "no marker\n\n_Follow-up the implementation session of #49 asked for (#368)._"},
 			map[string]any{"number": 52, "title": "A PR", "pull_request": map[string]any{"url": "u"}, "body": ""},
 		},
 	})
@@ -93,6 +93,9 @@ func TestSearchFindingsScopedToLabel(t *testing.T) {
 	}
 	if got[1].Identifier != "#51" || got[1].Key != "" {
 		t.Errorf("finding[1] = %+v, want #51 empty key", got[1])
+	}
+	if got[0].FollowUpOf != "" || got[1].FollowUpOf != "#49" {
+		t.Errorf("FollowUpOf = %q, %q, want \"\" and #49, the ticket #51 is a follow-up of (#491)", got[0].FollowUpOf, got[1].FollowUpOf)
 	}
 	if got[0].Closed {
 		t.Error("an open finding must not be marked Closed")

@@ -324,7 +324,14 @@ func (r Router) fileTo(sink tracker.FindingsSink, fs []findings.Finding, teamID,
 			tracked[matchKey(f.Key, f.Title)] = existing
 			continue
 		}
-		// 3. No match — file a new issue, flagged in its body when it closely
+		// 3. A follow-up that closely matches one the same ticket already filed is
+		// that follow-up asked for again, by a resumed session that could not see
+		// it (#491): skip it. The same parent is what makes the heuristic safe here.
+		if twin, ok := followUpTwin(f, open, relatedIdentifier); ok {
+			r.Log.Event(fmt.Sprintf("finding ⏭ follow-up %q not filed — already filed for %s as %s (%s), a probable duplicate by close token overlap", f.Title, relatedIdentifier, twin.Identifier, twin.Title))
+			continue
+		}
+		// 4. No match — file a new issue, flagged in its body when it closely
 		// matches an open one by token overlap: the same class under a drifted key
 		// (#65). A flag, not a skip — the heuristic may be wrong.
 		ready := !f.NeedsHuman
@@ -346,7 +353,7 @@ func (r Router) fileTo(sink tracker.FindingsSink, fs []findings.Finding, teamID,
 		// Register what we just filed so a later finding in the same dropbox that
 		// shares its key/title — or reads as the same class — dedups against it too,
 		// not just across runs.
-		filed := tracker.ExistingFinding{Identifier: created.Identifier, Title: f.Title, Key: f.Key}
+		filed := tracker.ExistingFinding{Identifier: created.Identifier, Title: f.Title, Key: f.Key, FollowUpOf: findings.ExtractFollowUpOf(f.Body)}
 		tracked[matchKey(f.Key, f.Title)] = filed
 		open = append(open, filed)
 		r.Log.Event(fmt.Sprintf("finding filed: %s — %s", created.Identifier, f.Title))
@@ -402,6 +409,21 @@ func (r Router) semanticMatch(f findings.Finding, open []tracker.ExistingFinding
 func probableDuplicateIssue(f findings.Finding, open []tracker.ExistingFinding) (tracker.ExistingFinding, bool) {
 	for _, e := range open {
 		if probablyDuplicate(f, e.Key, e.Title) {
+			return e, true
+		}
+	}
+	return tracker.ExistingFinding{}, false
+}
+
+// followUpTwin returns the open follow-up of parent that the follow-up f closely
+// matches by token overlap, if any (#491). A finding that is no follow-up has no
+// twin: only a follow-up is asked for again by a resumed session.
+func followUpTwin(f findings.Finding, open []tracker.ExistingFinding, parent string) (tracker.ExistingFinding, bool) {
+	if f.Kind != findings.KindFollowUp || strings.TrimSpace(parent) == "" {
+		return tracker.ExistingFinding{}, false
+	}
+	for _, e := range open {
+		if e.FollowUpOf == parent && probablyDuplicate(f, e.Key, e.Title) {
 			return e, true
 		}
 	}
@@ -513,6 +535,26 @@ func (r Router) AlreadyFiled(findingsDir, teamID string) []PriorFinding {
 		return out[i].Title < out[j].Title
 	})
 	return out
+}
+
+// FollowUpsOf returns the titles of the Project sink's open follow-ups filed for
+// the ticket parent, in the tracker's order. The implementation envelope lists
+// them so a resumed session does not ask for one again (#491). Best-effort
+// (ADR-0001): a search failure narrates and lists none, and the filer's skip of a
+// twin follow-up still guards.
+func (r Router) FollowUpsOf(teamID, parent string) []string {
+	existing, err := r.Project.SearchFindings(teamID)
+	if err != nil {
+		r.Log.Event("tdd context ⚠ filed follow-up lookup failed, the prompt lists none: " + err.Error())
+		return nil
+	}
+	var titles []string
+	for _, e := range existing {
+		if !e.Closed && e.FollowUpOf == parent {
+			titles = append(titles, e.Title)
+		}
+	}
+	return titles
 }
 
 // matchKey is the dedup fingerprint: the explicit failure-class key when set,

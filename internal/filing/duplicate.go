@@ -26,7 +26,9 @@ var fillerTokens = map[string]bool{
 // normalized token overlap of the keys or of the titles. It is cheap and local —
 // unlike the semantic matcher it needs no model — and it only FLAGS a filing as
 // a probable duplicate; it never suppresses one, since token overlap is a
-// heuristic and a missed finding is worse than a duplicate.
+// heuristic and a missed finding is worse than a duplicate. The one exception is a
+// follow-up matching an open follow-up of the same ticket, which the filer skips
+// (followUpTwin, #491): the shared parent makes the match likely.
 func probablyDuplicate(f findings.Finding, key, title string) bool {
 	return overlaps(f.Key, key) || overlaps(f.Title, title)
 }

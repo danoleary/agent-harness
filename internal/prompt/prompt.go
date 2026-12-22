@@ -149,6 +149,12 @@ type Context struct {
 	// says nothing.
 	PriorResolved *PriorResolved
 
+	// FiledFollowUps are the titles of the open follow-ups the harness already
+	// filed for the ticket from an earlier session's blocked marker (#491). The
+	// Implement envelope lists them so the session does not ask for them again;
+	// empty says nothing.
+	FiledFollowUps []string
+
 	// Resume selects the Implement variant.
 	Resume Resume
 	// Filed lists the finding classes already filed, for a Retrospective re-run.
@@ -510,6 +516,7 @@ func implement(c Context) string {
 		body(c),
 		worktreeState,
 		blockedProtocol,
+		filedFollowUpsSection(c.FiledFollowUps),
 		ticketContext(c.Ticket),
 		sentrySection(c.Sentry),
 		greenBaseSection(c.GreenBase),
@@ -521,6 +528,23 @@ func implement(c Context) string {
 		"---",
 		tddFooter(c.Ticket.Identifier, c.Tracker, c.BranchPrefix, c.Slug),
 	)
+}
+
+// filedFollowUpsSection lists the follow-ups the harness already filed for the
+// ticket, right after the marker protocol that asks for them (#491). A resumed
+// #491 session saw the open work in the branch's handoff commits, could not see
+// that an earlier session's follow-up already covered it, and asked for it again
+// under a reworded title. Empty when none is filed.
+func filedFollowUpsSection(titles []string) string {
+	if len(titles) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("An earlier session asked for follow-ups in its `follow_ups`, and the harness already filed these follow-ups for this ticket as open tickets linked to it. Do NOT ask for any of them again, under this title or another: the work is tracked there, even if this branch's handoff commits still name it as open. List a follow-up only for work none of them covers:")
+	for _, title := range titles {
+		b.WriteString("\n  - " + defang(title))
+	}
+	return b.String()
 }
 
 // greenBaseSection tells a base-repair ticket's session that the base it was

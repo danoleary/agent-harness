@@ -97,6 +97,8 @@ type Fake struct {
 	Trk        *FakeTracker
 	TrackerErr error
 	Prior      []filing.PriorFinding
+	// FollowUps are the titles FiledFollowUps answers.
+	FollowUps []string
 
 	// --- recorded ---
 
@@ -292,6 +294,8 @@ func (f *Fake) AlreadyFiled(_, _ string, unsettled []string) []filing.PriorFindi
 	f.Unsettled = append(f.Unsettled, unsettled)
 	return f.Prior
 }
+
+func (f *Fake) FiledFollowUps(_, _ string) []string { return f.FollowUps }
 
 func (f *Fake) FileFindings(findingsDir, teamID, key string) {
 	f.Filed = append(f.Filed, key)

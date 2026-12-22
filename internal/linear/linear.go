@@ -641,6 +641,7 @@ func (c *Client) SearchFindings(teamID string) ([]tracker.ExistingFinding, error
 			Title:      n.Title,
 			Key:        findings.ExtractKey(n.Description),
 			Closed:     isClosedStateType(n.State.Type),
+			FollowUpOf: findings.ExtractFollowUpOf(n.Description),
 		})
 	}
 	return out, nil

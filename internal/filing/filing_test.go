@@ -2,6 +2,7 @@ package filing
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1162,5 +1163,135 @@ func TestFileStampsObservingBuildOnTheBody(t *testing.T) {
 		if !strings.HasPrefix(body, map[string]string{"project": "retries", "upstream": "reaped early"}[name]) {
 			t.Errorf("%s body = %q, want the finding's own body kept ahead of the footer", name, body)
 		}
+	}
+}
+
+// followUpDropbox writes fs as the host does for a session's follow-ups.
+func followUpDropbox(t *testing.T, worked string, titles ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	var fs []findings.Finding
+	for _, title := range titles {
+		fs = append(fs, findings.Finding{
+			Title: title, Body: "b\n\n" + findings.FollowUpFooter(worked),
+			Audience: findings.AudienceProject, Kind: findings.KindFollowUp, NeedsHuman: true,
+		})
+	}
+	if err := WriteDropbox(dir, fs); err != nil {
+		t.Fatalf("WriteDropbox: %v", err)
+	}
+	return dir
+}
+
+// #491: the first session of #491 asked for a follow-up and the harness filed it
+// as #492. The resumed session asked for it again under a reworded title. The
+// filer saw the probable duplicate and filed a second ticket anyway, flagged. A
+// follow-up that reads as a twin of an open follow-up of the same ticket is now
+// skipped and the skip narrated.
+func TestFileSkipsAFollowUpTheSameTicketAlreadyFiled(t *testing.T) {
+	dir := followUpDropbox(t, "#491", "Move the PR loop onto the tracker port")
+	filer, rec := &fakeFiler{}, &recorder{}
+	open := &fakeSearcher{existing: []tracker.ExistingFinding{{
+		Identifier: "#492", Title: "Move the PR loop onto the new tracker port", FollowUpOf: "#491",
+	}}}
+
+	Router{Project: sink(filer, open, nil), Log: rec}.File(dir, "acme/widgets", "#491")
+
+	if len(filer.calls) != 0 {
+		t.Fatalf("filed %+v, want the twin of #492 skipped", filer.calls)
+	}
+	got := strings.Join(rec.events, "\n")
+	if !strings.Contains(got, "already filed for #491 as #492") || strings.Contains(got, "filing anyway") {
+		t.Errorf("events = %s, want the skip narrated", got)
+	}
+}
+
+// A follow-up that reads as a probable duplicate of a ticket not filed as this
+// ticket's follow-up still files, flagged, as before #491: the heuristic may be
+// wrong, and only the same parent makes a twin likely.
+func TestFileFlagsAFollowUpThatMatchesAnUnrelatedTicket(t *testing.T) {
+	for name, parent := range map[string]string{"another ticket's follow-up": "#300", "a finding": ""} {
+		t.Run(name, func(t *testing.T) {
+			dir := followUpDropbox(t, "#491", "Move the PR loop onto the tracker port")
+			filer, rec := &fakeFiler{}, &recorder{}
+			open := &fakeSearcher{existing: []tracker.ExistingFinding{{
+				Identifier: "#301", Title: "Move the PR loop onto the new tracker port", FollowUpOf: parent,
+			}}}
+
+			Router{Project: sink(filer, open, nil), Log: rec}.File(dir, "acme/widgets", "#491")
+
+			if len(filer.calls) != 1 || !strings.Contains(filer.calls[0].Body, "Probable duplicate of #301") {
+				t.Fatalf("filed %+v, want it filed and flagged", filer.calls)
+			}
+			if got := strings.Join(rec.events, "\n"); !strings.Contains(got, "filing anyway, flagged") {
+				t.Errorf("events = %s, want the flag narrated", got)
+			}
+		})
+	}
+}
+
+// A follow-up of this ticket that is no twin of the new one does not stop it, and
+// a retrospective finding that reads like this ticket's follow-up is no follow-up:
+// both file.
+func TestFileFilesPastAnUnlikeFollowUpOfTheSameTicket(t *testing.T) {
+	dir := followUpDropbox(t, "#491", "Document the new port in DESIGN.md")
+	filer := &fakeFiler{}
+	open := &fakeSearcher{existing: []tracker.ExistingFinding{{
+		Identifier: "#492", Title: "Move the PR loop onto the new tracker port", FollowUpOf: "#491",
+	}}}
+
+	Router{Project: sink(filer, open, nil), Log: &recorder{}}.File(dir, "acme/widgets", "#491")
+	if len(filer.calls) != 1 {
+		t.Fatalf("filed %d, want the unlike follow-up filed", len(filer.calls))
+	}
+
+	retro := t.TempDir()
+	writeDropbox(t, retro, `[{"title":"Move the PR loop onto the tracker port","body":"x","audience":"project"}]`)
+	filer = &fakeFiler{}
+	Router{Project: sink(filer, open, nil), Log: &recorder{}}.File(retro, "acme/widgets", "#491")
+	if len(filer.calls) != 1 {
+		t.Fatalf("filed %d, want a non-follow-up finding filed, flagged", len(filer.calls))
+	}
+}
+
+// FollowUpsOf lists the titles of the open follow-ups filed for a ticket, for its
+// next implementation session's prompt (#491): not another ticket's follow-ups,
+// not a finding, not a closed one.
+func TestFollowUpsOfListsTheTicketsOpenFollowUps(t *testing.T) {
+	open := &fakeSearcher{existing: []tracker.ExistingFinding{
+		{Identifier: "#492", Title: "Move the PR loop onto the new tracker port", FollowUpOf: "#491"},
+		{Identifier: "#493", Title: "Another ticket's half", FollowUpOf: "#300"},
+		{Identifier: "#494", Title: "A retrospective finding"},
+		{Identifier: "#495", Title: "Closed half", FollowUpOf: "#491", Closed: true},
+		{Identifier: "#496", Title: "Document the port", FollowUpOf: "#491"},
+	}}
+
+	got := Router{Project: sink(nil, open, nil), Log: &recorder{}}.FollowUpsOf("acme/widgets", "#491")
+
+	want := []string{"Move the PR loop onto the new tracker port", "Document the port"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("FollowUpsOf = %q, want %q", got, want)
+	}
+}
+
+// A failed search narrates and lists none: the filer's skip still guards (ADR-0001).
+func TestFollowUpsOfDegradesWhenSearchFails(t *testing.T) {
+	rec := &recorder{}
+	got := Router{Project: sink(nil, &fakeSearcher{err: errors.New("boom")}, nil), Log: rec}.FollowUpsOf("acme/widgets", "#491")
+	if len(got) != 0 || !strings.Contains(strings.Join(rec.events, "\n"), "boom") {
+		t.Errorf("FollowUpsOf = %q, events = %q, want none and the failure narrated", got, rec.events)
+	}
+}
+
+// Two twin follow-ups in one marker file once: the first registers as this
+// ticket's follow-up for the second to match.
+func TestFileSkipsATwinFollowUpWithinOneMarker(t *testing.T) {
+	dir := followUpDropbox(t, "#491", "Move the PR loop onto the new tracker port", "Move the PR loop onto the tracker port")
+	filer := &fakeFiler{results: []fakeResult{{issue: tracker.CreatedIssue{Identifier: "#492"}}}}
+
+	Router{Project: sink(filer, noExisting(), nil), Log: &recorder{}}.File(dir, "acme/widgets", "#491")
+
+	if len(filer.calls) != 1 {
+		t.Fatalf("filed %d, want the twin skipped", len(filer.calls))
 	}
 }

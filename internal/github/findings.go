@@ -97,6 +97,7 @@ func (c *Client) SearchFindings(teamID string) ([]tracker.ExistingFinding, error
 			Title:      iss.Title,
 			Key:        findings.ExtractKey(iss.Body),
 			Closed:     false,
+			FollowUpOf: findings.ExtractFollowUpOf(iss.Body),
 		})
 	}
 	return out, nil

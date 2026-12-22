@@ -74,3 +74,23 @@ func TestWithoutOccurrencesUndoesTheBump(t *testing.T) {
 		t.Errorf("a body with no marker must read unchanged, got %q", got)
 	}
 }
+
+// The follow-up footer round-trips: what FollowUpFooter writes onto a follow-up's
+// body, ExtractFollowUpOf reads back off the filed ticket, so the harness knows
+// which worked ticket asked for it (#491).
+func TestFollowUpFooterRoundTrips(t *testing.T) {
+	for _, parent := range []string{"#491", "BEH-12", "PROJ-7"} {
+		body := "the second half\n\n" + FollowUpFooter(parent) + "\n\n_Surfaced during " + parent + " by the agent harness._"
+		if got := ExtractFollowUpOf(body); got != parent {
+			t.Errorf("ExtractFollowUpOf = %q, want %q (body: %q)", got, parent, body)
+		}
+	}
+}
+
+// A ticket some other path filed, a retrospective finding included, is no
+// ticket's follow-up.
+func TestExtractFollowUpOfIsEmptyOnAnotherFinding(t *testing.T) {
+	if got := ExtractFollowUpOf("prose\n\n_Surfaced during #491 by the agent harness._"); got != "" {
+		t.Errorf("ExtractFollowUpOf(no footer) = %q, want \"\"", got)
+	}
+}
