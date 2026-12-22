@@ -432,6 +432,9 @@ loop:
                git -C $PROJECT_PATH push origin feat/beh-nnn
                gh pr create --repo <origin> --head feat/beh-nnn --base main \
                             --title <templated> --body <templated: ticket id + commit subjects>
+               a push or PR that never reached the remote (a network error, #490, ADR-0083) records
+                 the tip as ship pending; the next run on that same tip launches no implementation
+                 or review session and no gate re-run: post_create, then straight to this landing
   if not OK -> log + Linear breadcrumb comment + KEEP worktree + record failure + continue
                # incl. verdict-absent (spending-cap abort / OOM): fail closed, never push an unreviewed diff
                # incl. verdict-blocked (BEH-580): review ran + found an unresolved Blocker/Important

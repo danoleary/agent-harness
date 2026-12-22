@@ -451,6 +451,15 @@ func Implementation(h hostio.Host, cfg config.Config, log *runlog.Logger, args A
 	// left holds finished work: start the run at review instead of spending a whole
 	// session re-running the gates over it (#367, ADR-0062). Review re-provisions
 	// the worktree itself, so neither post_create nor the base gate runs here.
+	// A branch the review cleared, whose push or PR only the network stopped, needs
+	// no session at all: review lands it (#490, ADR-0083).
+	if g, ok := pendingShip(wt, log.Dir); ok {
+		log.Event(fmt.Sprintf(
+			"tdd ⏭ skipping the implementation session — the review cleared %s at %s and only its push or PR failed, on the network; review lands it, ship pending (#490)",
+			wt.Branch(), shortCommit(g.Head),
+		))
+		return Result{OK: true}
+	}
 	if head, ok := standingHandoff(wt, log.Dir); ok {
 		log.Event(fmt.Sprintf(
 			"tdd ⏭ skipping the implementation session — %s stands on the verified handoff %s the last session left, with no commit since but harness checkpoints; starting at review (#367)",

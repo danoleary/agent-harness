@@ -234,6 +234,157 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 		return true
 	}
 
+	// decision is the push decision rememberVerdict records over HEAD: this
+	// review's verdict and host Gate re-run, or the earlier review's a pending ship
+	// lands on (#490).
+	var decision ship.PushGate
+	rememberVerdict := func(pending bool) {
+		head, err := wt.HeadSHA()
+		if err != nil || !wt.Clean() {
+			return
+		}
+		gate := decision
+		gate.Head, gate.ShipPending = head, pending
+		if err := recordPushGate(log.Dir, gate); err != nil {
+			log.Event("review … warning: could not record the push decision for a re-run: " + err.Error())
+		}
+	}
+	// shipPending records a landing the network stopped as ship pending, so the next
+	// run lands the cleared tip with no session or Gate re-run (#490, ADR-0083). A
+	// landing the remote answered and refused is recorded as a plain push decision.
+	shipPending := func(err error) {
+		if !ship.Unreachable(err) {
+			rememberVerdict(false)
+			return
+		}
+		rememberVerdict(true)
+		if head, herr := wt.HeadSHA(); herr == nil {
+			log.Event(fmt.Sprintf("review ⏸ the remote was unreachable — %s recorded as review clear, ship pending; the next run lands it without a session (#490)", shortCommit(head)))
+		}
+	}
+
+	// comment posts a best-effort tracker breadcrumb so a gate-green, reviewed branch
+	// that can't ship autonomously surfaces on the ticket instead of sitting silent in
+	// a worktree (BEH-581 conflict path). A failure to comment is logged, never fatal.
+	comment := func(body string) {
+		if err := client.AddComment(args.Identifier, body); err != nil {
+			log.Event("review … warning: could not post tracker breadcrumb: " + err.Error())
+		}
+	}
+
+	// land takes the cleared branch to an open PR. The session path reaches it over
+	// the Gates it just ran; a branch an earlier review cleared and only the network
+	// kept from origin reaches it directly (#490).
+	land := func() Result {
+		// --- land the branch: rebase onto the latest base, then push + PR (only on a green harness gate) ---
+		// internal/ship owns the whole landing — the refetch (a sibling PR can merge during
+		// the multi-minute gate, BEH-570), the replay, the disjoint-history guard (BEH-597),
+		// the post-rebase collapse check (BEH-680), the force-with-lease push and the PR —
+		// the same sequence the daemon's committed-fix recovery and the CI watch's reactive
+		// rebase use, so the three can never drift on how the harness lands a branch. The
+		// worktree is clean here (verified just above), so the replay's reset --hard can't
+		// discard uncommitted work (BEH-618).
+		//
+		// The review contributes one thing: a genuine content conflict no longer dead-ends
+		// (BEH-581). Rather than strand ~30 min of reviewed, gate-green work, it launches a
+		// bounded sandboxed conflict-resolution session over the worktree (internal/fix,
+		// beside the post-PR CI fix) and re-runs the host gate on the resolved tree
+		// before ship pushes. The hook returns false when it could not land a clean, re-gated rebase,
+		// having already left a tracker breadcrumb so the work surfaces autonomously.
+		//
+		// The resolution session is the one stage that writes code after review, and it
+		// can go past the conflicted hunks: port a test the base just added, renumber a
+		// file, reword a commit. So before the push, what it changed beyond the files git
+		// flagged gets a scoped review of its own, and the PR says what was written after
+		// review (#114). reviewedBase..reviewedHead is the range this review cleared.
+		reviewedBase, _ := wt.BaseSHA()
+		reviewedHead, _ := wt.HeadSHA()
+		landing := ship.Land(h, log, t, func(conflicted []string) ship.Resolution {
+			resolved := resolveRebaseConflict(fixes, target, comment, "pre-push rebase", gateStep+"-postrebase", conflicted)
+			if !resolved.OK {
+				return ship.Resolution{}
+			}
+			r := reviewResolution(fixes, comment, reviewedBase, reviewedHead, conflicted, func(base string, r *prompt.Resolution) session.Outcome {
+				return launchReview(resolutionReviewRun(cfg, subject, base, r), "scoped review of the conflict resolution")
+			})
+			if section := overlapSection(resolved.Overlaps); r.OK && section != "" {
+				r.Note += "\n\n" + section
+			}
+			return r
+		})
+		switch landing.Verdict {
+		case ship.Disjoint:
+			// A disjoint history (no common ancestor with origin/main) is NOT a content
+			// conflict: the replay collided on every one of the branch's disjoint commits, so
+			// the BEH-581 session is the wrong tool and ship never offers it. The tdd gate
+			// fails this upstream (verify.Tdd's DisjointHistory check), so this is the
+			// defence-in-depth backstop for a resumed/standalone review. Keep the worktree for
+			// manual recovery (`git reset --hard origin/main` + cherry-pick the handoff
+			// commits) and surface it.
+			log.Event("review ✗ disjoint branch history — no common ancestor with origin/main; not a content conflict, needs manual recovery (BEH-597) — keeping worktree, nothing pushed")
+			comment(fmt.Sprintf(
+				"Branch `%s` has a disjoint history from `main` (no common ancestor / empty merge-base), so it cannot be rebased or merged as-is. This is not a content conflict — the handoff commits need to be re-applied onto current `main` (e.g. `git reset --hard origin/main` then cherry-pick them). The branch passed cold review and the harness gate; it is waiting in a worktree. (BEH-597)",
+				wt.Branch(),
+			))
+			return Result{OK: false}
+		case ship.RebaseFailed:
+			// git failed to replay the branch with no content conflict, and ship's retry did
+			// not rescue it or could not run (#164). ship logged what git said. A resolution session
+			// would find nothing to resolve, so none is launched: keep the worktree for a
+			// human and say why.
+			log.Event("review ✗ pre-push rebase failed with no content conflict — not launching a conflict-resolution session; keeping worktree, nothing pushed (#164)")
+			comment(fmt.Sprintf(
+				"The pre-push rebase of `%s` onto `main` failed with no content conflict (git left no paths unmerged), so no conflict-resolution session was launched. What git printed is in this run's `run.jsonl`. The branch passed cold review and the harness gate; it is waiting in a worktree for a manual rebase onto `main`. (#164)",
+				wt.Branch(),
+			))
+			return Result{OK: false}
+		case ship.Conflict:
+			// resolveRebaseConflict already narrated why and left the breadcrumb.
+			return Result{OK: false}
+		case ship.Collapsed:
+			// The replay collapsed the branch to zero net change — a sibling PR landed the
+			// same fix during the gate. Route to the same recommend-close disposition as the
+			// pre-rebase BEH-603 check: keep the worktree, push nothing, and let the loop
+			// flag the ticket for a human to close as superseded.
+			log.Event("review ⊘ rebase collapsed the branch to zero net change against origin/main — keeping worktree, nothing pushed; recommending close (BEH-680)")
+			return Result{OK: false, Disposition: RecommendClose}
+		case ship.PushFailed:
+			log.Event("review ✗ push failed: " + landing.Err.Error() + " — keeping worktree")
+			// The replay may have rewritten the cleared commits' SHAs: re-record the push
+			// gate over the tip left behind, so the committed-fix recovery still finishes
+			// this cleared branch rather than declining it as unreviewed (#230, BEH-713).
+			shipPending(landing.Err)
+			return Result{OK: false}
+		case ship.PRFailed:
+			log.Event("review ✗ gh pr create failed: " + landing.Err.Error() + " — branch pushed, open the PR manually")
+			shipPending(landing.Err)
+			return Result{OK: false}
+		}
+		log.Structured(loopstream.Record{Kind: loopstream.KindPROpened, Ticket: args.Identifier, Stage: "review", Message: "review ✓ PR opened: " + landing.URL})
+		// Landing replayed the reviewed commits onto the latest base, rewriting their
+		// SHAs: the verdict covers the landed tip, so re-record it there (#44).
+		rememberVerdict(false)
+
+		// The branch is pushed and the PR is open, and that is the stage's job done
+		// (ADR-0063): the stage never watches CI, so the retrospective, the worktree reap
+		// and the next ticket do not wait 10-15 min on a check run. The PR loop polls open
+		// PRs on branch_prefix and runs a CIFix session over a red one, and its conflict
+		// fix rebases a PR a prerequisite's merge left conflicting. An open PR is a ship
+		// for the loop's circuit breaker (DESIGN.md §Circuit breaker).
+		log.Event("review ✓ PR open; CI is left to the PR loop (ADR-0063)")
+		return Result{OK: true, Disposition: Shipped}
+	}
+
+	// A branch an earlier review cleared, whose push or PR only the network stopped,
+	// still stands on the tip that review covered: land it, with no review session
+	// and no Gate re-run over a tip the Gates already passed (#490, ADR-0083). The
+	// worktree was re-provisioned above, which a conflict resolution's re-gate needs.
+	if g, ok := pendingShip(wt, log.Dir); ok {
+		log.Event(fmt.Sprintf("review ⏭ skipping the review session and the gate re-run — an earlier review cleared %s at %s and only its push or PR failed, on the network; landing it, ship pending (#490)", wt.Branch(), shortCommit(g.Head)))
+		decision = *g
+		return land()
+	}
+
 	headBeforeReview, _ := wt.HeadSHA()
 	reviewOutcome := runReviewSession(1)
 	if res, ok := f.interrupted(reviewOutcome); ok {
@@ -328,24 +479,14 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	// review that stopped short of one over green Gates is the BEH-713 state the
 	// recovery finishes. Only a clean tree is recorded: uncommitted edits are not
 	// part of any HEAD the verdict or the Gates cover.
-	rememberVerdict := func() {
-		head, err := wt.HeadSHA()
-		if err != nil || !wt.Clean() {
-			return
-		}
-		gate := ship.PushGate{
-			Head:        head,
-			Disposition: reviewOutcome.ReviewDisposition,
-			Blocked:     reviewOutcome.ReviewBlocked,
-			GateRan:     true,
-			GateExit:    gateExit,
-			FailedGate:  gateRes.FailedGate,
-		}
-		if err := recordPushGate(log.Dir, gate); err != nil {
-			log.Event("review … warning: could not record the push decision for a re-run: " + err.Error())
-		}
+	decision = ship.PushGate{
+		Disposition: reviewOutcome.ReviewDisposition,
+		Blocked:     reviewOutcome.ReviewBlocked,
+		GateRan:     true,
+		GateExit:    gateExit,
+		FailedGate:  gateRes.FailedGate,
 	}
-	rememberVerdict()
+	rememberVerdict(false)
 
 	// A review the API transport kept from its verdict through every attempt
 	// (#486) leaves finished work: a clean tree the host Gates passed. Record it as
@@ -383,15 +524,6 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	// taken, and check the transcript if the block was meant.
 	if reviewOutcome.ReviewQuotedBlocked && !reviewOutcome.ReviewBlocked {
 		log.Event("review ⚠ review verdict contradicts itself: terminal disposition is clear but a blocked line was found above it — reading the terminal line (#308)")
-	}
-
-	// comment posts a best-effort tracker breadcrumb so a gate-green, reviewed branch
-	// that can't ship autonomously surfaces on the ticket instead of sitting silent in
-	// a worktree (BEH-581 conflict path). A failure to comment is logged, never fatal.
-	comment := func(body string) {
-		if err := client.AddComment(args.Identifier, body); err != nil {
-			log.Event("review … warning: could not post tracker breadcrumb: " + err.Error())
-		}
 	}
 
 	// Recommend-close (BEH-603): a zero-net-diff branch is NOT a push and NOT a failure
@@ -456,103 +588,7 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	}
 	log.Event("review ✓ " + result.Reason)
 
-	// --- land the branch: rebase onto the latest base, then push + PR (only on a green harness gate) ---
-	// internal/ship owns the whole landing — the refetch (a sibling PR can merge during
-	// the multi-minute gate, BEH-570), the replay, the disjoint-history guard (BEH-597),
-	// the post-rebase collapse check (BEH-680), the force-with-lease push and the PR —
-	// the same sequence the daemon's committed-fix recovery and the CI watch's reactive
-	// rebase use, so the three can never drift on how the harness lands a branch. The
-	// worktree is clean here (verified just above), so the replay's reset --hard can't
-	// discard uncommitted work (BEH-618).
-	//
-	// The review contributes one thing: a genuine content conflict no longer dead-ends
-	// (BEH-581). Rather than strand ~30 min of reviewed, gate-green work, it launches a
-	// bounded sandboxed conflict-resolution session over the worktree (internal/fix,
-	// beside the post-PR CI fix) and re-runs the host gate on the resolved tree
-	// before ship pushes. The hook returns false when it could not land a clean, re-gated rebase,
-	// having already left a tracker breadcrumb so the work surfaces autonomously.
-	//
-	// The resolution session is the one stage that writes code after review, and it
-	// can go past the conflicted hunks: port a test the base just added, renumber a
-	// file, reword a commit. So before the push, what it changed beyond the files git
-	// flagged gets a scoped review of its own, and the PR says what was written after
-	// review (#114). reviewedBase..reviewedHead is the range this review cleared.
-	reviewedBase, _ := wt.BaseSHA()
-	reviewedHead, _ := wt.HeadSHA()
-	landing := ship.Land(h, log, t, func(conflicted []string) ship.Resolution {
-		resolved := resolveRebaseConflict(fixes, target, comment, "pre-push rebase", gateStep+"-postrebase", conflicted)
-		if !resolved.OK {
-			return ship.Resolution{}
-		}
-		r := reviewResolution(fixes, comment, reviewedBase, reviewedHead, conflicted, func(base string, r *prompt.Resolution) session.Outcome {
-			return launchReview(resolutionReviewRun(cfg, subject, base, r), "scoped review of the conflict resolution")
-		})
-		if section := overlapSection(resolved.Overlaps); r.OK && section != "" {
-			r.Note += "\n\n" + section
-		}
-		return r
-	})
-	switch landing.Verdict {
-	case ship.Disjoint:
-		// A disjoint history (no common ancestor with origin/main) is NOT a content
-		// conflict: the replay collided on every one of the branch's disjoint commits, so
-		// the BEH-581 session is the wrong tool and ship never offers it. The tdd gate
-		// fails this upstream (verify.Tdd's DisjointHistory check), so this is the
-		// defence-in-depth backstop for a resumed/standalone review. Keep the worktree for
-		// manual recovery (`git reset --hard origin/main` + cherry-pick the handoff
-		// commits) and surface it.
-		log.Event("review ✗ disjoint branch history — no common ancestor with origin/main; not a content conflict, needs manual recovery (BEH-597) — keeping worktree, nothing pushed")
-		comment(fmt.Sprintf(
-			"Branch `%s` has a disjoint history from `main` (no common ancestor / empty merge-base), so it cannot be rebased or merged as-is. This is not a content conflict — the handoff commits need to be re-applied onto current `main` (e.g. `git reset --hard origin/main` then cherry-pick them). The branch passed cold review and the harness gate; it is waiting in a worktree. (BEH-597)",
-			wt.Branch(),
-		))
-		return Result{OK: false}
-	case ship.RebaseFailed:
-		// git failed to replay the branch with no content conflict, and ship's retry did
-		// not rescue it or could not run (#164). ship logged what git said. A resolution session
-		// would find nothing to resolve, so none is launched: keep the worktree for a
-		// human and say why.
-		log.Event("review ✗ pre-push rebase failed with no content conflict — not launching a conflict-resolution session; keeping worktree, nothing pushed (#164)")
-		comment(fmt.Sprintf(
-			"The pre-push rebase of `%s` onto `main` failed with no content conflict (git left no paths unmerged), so no conflict-resolution session was launched. What git printed is in this run's `run.jsonl`. The branch passed cold review and the harness gate; it is waiting in a worktree for a manual rebase onto `main`. (#164)",
-			wt.Branch(),
-		))
-		return Result{OK: false}
-	case ship.Conflict:
-		// resolveRebaseConflict already narrated why and left the breadcrumb.
-		return Result{OK: false}
-	case ship.Collapsed:
-		// The replay collapsed the branch to zero net change — a sibling PR landed the
-		// same fix during the gate. Route to the same recommend-close disposition as the
-		// pre-rebase BEH-603 check: keep the worktree, push nothing, and let the loop
-		// flag the ticket for a human to close as superseded.
-		log.Event("review ⊘ rebase collapsed the branch to zero net change against origin/main — keeping worktree, nothing pushed; recommending close (BEH-680)")
-		return Result{OK: false, Disposition: RecommendClose}
-	case ship.PushFailed:
-		log.Event("review ✗ push failed: " + landing.Err.Error() + " — keeping worktree")
-		// The replay may have rewritten the cleared commits' SHAs: re-record the push
-		// gate over the tip left behind, so the committed-fix recovery still finishes
-		// this cleared branch rather than declining it as unreviewed (#230, BEH-713).
-		rememberVerdict()
-		return Result{OK: false}
-	case ship.PRFailed:
-		log.Event("review ✗ gh pr create failed: " + landing.Err.Error() + " — branch pushed, open the PR manually")
-		rememberVerdict()
-		return Result{OK: false}
-	}
-	log.Structured(loopstream.Record{Kind: loopstream.KindPROpened, Ticket: args.Identifier, Stage: "review", Message: "review ✓ PR opened: " + landing.URL})
-	// Landing replayed the reviewed commits onto the latest base, rewriting their
-	// SHAs: the verdict covers the landed tip, so re-record it there (#44).
-	rememberVerdict()
-
-	// The branch is pushed and the PR is open, and that is the stage's job done
-	// (ADR-0063): the stage never watches CI, so the retrospective, the worktree reap
-	// and the next ticket do not wait 10-15 min on a check run. The PR loop polls open
-	// PRs on branch_prefix and runs a CIFix session over a red one, and its conflict
-	// fix rebases a PR a prerequisite's merge left conflicting. An open PR is a ship
-	// for the loop's circuit breaker (DESIGN.md §Circuit breaker).
-	log.Event("review ✓ PR open; CI is left to the PR loop (ADR-0063)")
-	return Result{OK: true, Disposition: Shipped}
+	return land()
 }
 
 // gateLogTail is the last gateLogTailLines lines of a red gate's step log under

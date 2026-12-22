@@ -44,6 +44,10 @@ type PushGate struct {
 	// Gate that went red ("" when green, or when the failure named no Gate).
 	GateExit   int
 	FailedGate string
+	// ShipPending is whether the review cleared Head and only the landing failed,
+	// because the push or `gh pr create` never reached the remote ([Unreachable]).
+	// A re-run whose branch still stands on Head lands it without a session (#490).
+	ShipPending bool
 }
 
 // refusal says why gate does not clear its Head for landing, or "" when it does.

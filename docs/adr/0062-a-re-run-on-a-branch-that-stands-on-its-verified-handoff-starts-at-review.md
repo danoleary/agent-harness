@@ -35,6 +35,8 @@ session and starts at review.**
    take on (ADR-0071).
    A review the API transport kept from its verdict over a clean, gate-green tip
    writes the record too, at that tip, as "review pending" (ADR-0079).
+   A review whose landing only the network stopped goes further: its tip is
+   recorded as ship pending, and a re-run on it skips review too (ADR-0083).
 2. **The skip** runs after the claim and before provisioning. It reads the
    record and then git itself, as ADR-0016 requires, and holds only when:
    - the worktree exists, is clean, and its branch is ahead of `origin/main`;
