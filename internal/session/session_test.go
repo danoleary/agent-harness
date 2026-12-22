@@ -63,7 +63,7 @@ const (
 // without re-parsing the console prose.
 func TestPumpStdoutMirrorsStructuredKinds(t *testing.T) {
 	log := &fakeLog{}
-	pumpStdout(strings.NewReader(lineSystem+"\n"+lineToolUse+"\n"+lineResult), "x.jsonl", false, log, &bytes.Buffer{})
+	pumpStdout(strings.NewReader(lineSystem+"\n"+lineToolUse+"\n"+lineResult), "x.jsonl", false, log, &bytes.Buffer{}, nil)
 
 	var kinds []loopstream.Kind
 	for _, r := range log.records {
@@ -86,7 +86,7 @@ func TestPumpStdoutMirrorsStructuredKinds(t *testing.T) {
 // back off until the cap actually clears rather than a fixed guess (BEH-708). The hour
 // and minute are invariant regardless of what "now" the resolution ran against.
 func TestPumpStdoutCapturesSpendingCapResetTime(t *testing.T) {
-	flags := pumpStdout(strings.NewReader(lineCap+"\n"), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	flags := pumpStdout(strings.NewReader(lineCap+"\n"), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if !flags.spendingCapAbort {
 		t.Fatal("expected the spending-cap abort flag to be set")
 	}
@@ -111,7 +111,7 @@ func TestPumpStdoutReadsTheSessionLimitAbortAsACapAbort(t *testing.T) {
 		`{"type":"assistant","message":{"id":"msg_1","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"You've hit your session limit · resets 3am (UTC)"}]},"error":"rate_limit","session_id":"a1b2"}`,
 		`{"type":"result","subtype":"success","is_error":true,"duration_ms":412,"num_turns":1,"result":"You've hit your session limit · resets 3am (UTC)","total_cost_usd":0,"session_id":"a1b2"}`,
 	}, "\n") + "\n"
-	flags := pumpStdout(strings.NewReader(stream), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	flags := pumpStdout(strings.NewReader(stream), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if !flags.spendingCapAbort {
 		t.Fatal("the session-limit abort must be reported as a spending-cap abort")
 	}
@@ -132,7 +132,7 @@ func TestPumpStdoutReportsAnAPITransportError(t *testing.T) {
 		`{"type":"assistant","message":{"id":"msg_9","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"}]},"error":"server_error","is_api_error_message":true,"session_id":"a1b2"}`,
 		`{"type":"result","subtype":"success","is_error":true,"duration_ms":1834000,"num_turns":41,"result":"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)","terminal_reason":"api_error","total_cost_usd":3.12,"session_id":"a1b2"}`,
 	}, "\n") + "\n"
-	flags := pumpStdout(strings.NewReader(stream), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	flags := pumpStdout(strings.NewReader(stream), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if !flags.apiTransportError {
 		t.Fatal("the ENOTFOUND end must be reported as an API transport error")
 	}
@@ -140,7 +140,7 @@ func TestPumpStdoutReportsAnAPITransportError(t *testing.T) {
 		t.Errorf("flags = %+v, want only the transport error", flags)
 	}
 
-	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if clean.apiTransportError {
 		t.Error("a clean run must not report an API transport error")
 	}
@@ -151,12 +151,12 @@ func TestPumpStdoutReportsAnAPITransportError(t *testing.T) {
 // from one cut short before the report (e.g. an OOM mid-gate). A stream that never
 // reaches the report reports false even though it ends on a benign result.
 func TestPumpStdoutReportsReviewVerdict(t *testing.T) {
-	reviewed := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineVerdict+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	reviewed := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineVerdict+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if !reviewed.reviewVerdictEmitted {
 		t.Error("expected the review verdict to be reported when the report header appears")
 	}
 
-	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if clean.reviewVerdictEmitted {
 		t.Error("a stream that never emitted the report header must not report a verdict")
 	}
@@ -167,7 +167,7 @@ func TestPumpStdoutReportsReviewVerdict(t *testing.T) {
 // not resolve — so Run can fail the push closed instead of opening a PR with the
 // finding unaddressed. A clear verdict reports the verdict but not the block.
 func TestPumpStdoutReportsBlockedReviewVerdict(t *testing.T) {
-	blocked := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineBlocked+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	blocked := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineBlocked+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if !blocked.reviewBlocked {
 		t.Error("expected a blocked disposition to be reported when the verdict declares it")
 	}
@@ -175,7 +175,7 @@ func TestPumpStdoutReportsBlockedReviewVerdict(t *testing.T) {
 		t.Error("a blocked verdict is still a verdict — reviewVerdictEmitted must also be set")
 	}
 
-	clear := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineVerdict+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	clear := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineVerdict+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if clear.reviewBlocked {
 		t.Error("a clear verdict (no blocked disposition) must not report a block")
 	}
@@ -188,12 +188,12 @@ func TestPumpStdoutReportsUsagePolicyRefusal(t *testing.T) {
 	log := &fakeLog{}
 	var echo bytes.Buffer
 
-	refused := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineRefusal), "x.jsonl", false, log, &echo)
+	refused := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineRefusal), "x.jsonl", false, log, &echo, nil)
 	if !refused.usagePolicyRefusal {
 		t.Error("expected a usage-policy refusal to be reported")
 	}
 
-	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if clean.usagePolicyRefusal {
 		t.Error("a clean run must not report a usage-policy refusal")
 	}
@@ -203,7 +203,7 @@ func TestPumpStdoutReportsUsagePolicyRefusal(t *testing.T) {
 // (BEH-494) so Run can flag it as a distinct retry-after-reset class. A clean run
 // (and a usage-policy refusal) reports no cap abort.
 func TestPumpStdoutReportsSpendingCapAbort(t *testing.T) {
-	capped := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineCap), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	capped := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineCap), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if !capped.spendingCapAbort {
 		t.Error("expected a spending-cap abort to be reported")
 	}
@@ -211,7 +211,7 @@ func TestPumpStdoutReportsSpendingCapAbort(t *testing.T) {
 		t.Error("a spending-cap abort must not be reported as a usage-policy refusal")
 	}
 
-	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if clean.spendingCapAbort {
 		t.Error("a clean run must not report a spending-cap abort")
 	}
@@ -222,12 +222,12 @@ func TestPumpStdoutReportsSpendingCapAbort(t *testing.T) {
 // its Outcome and the retrospective completion check can name it distinctly rather
 // than as "✓ session success". A clean run reports no turn-0 no-op.
 func TestPumpStdoutReportsTurnZeroNoOp(t *testing.T) {
-	crashed := pumpStdout(strings.NewReader(lineSystem+"\n"+lineTurnZero), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	crashed := pumpStdout(strings.NewReader(lineSystem+"\n"+lineTurnZero), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if !crashed.turnZeroNoOp {
 		t.Error("expected a turn-0 no-op to be reported")
 	}
 
-	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	clean := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if clean.turnZeroNoOp {
 		t.Error("a clean run must not report a turn-0 no-op")
 	}
@@ -389,7 +389,7 @@ func TestSleepNoteEmptyWhenWallTracksMonotonic(t *testing.T) {
 // (BEH-688). Without a sleep, active tracks wall, so the line stays a clean
 // "active … of … cap" with no sleep note.
 func TestSessionSummaryReportsActiveAgainstCap(t *testing.T) {
-	s := sessionSummary(28*time.Minute, 28*time.Minute+300*time.Millisecond, 30*time.Minute)
+	s := sessionSummary(28*time.Minute, 0, 28*time.Minute+300*time.Millisecond, 30*time.Minute)
 	if !strings.Contains(s, "active 28m") {
 		t.Errorf("expected the active elapsed the cap bounds, got: %q", s)
 	}
@@ -408,7 +408,7 @@ func TestSessionSummaryReportsActiveAgainstCap(t *testing.T) {
 // name the ~36m of excluded sleep, so the large claude duration is explained rather
 // than read as a 2x cap overrun.
 func TestSessionSummaryExplainsWallInflationAsExcludedSleep(t *testing.T) {
-	s := sessionSummary(28*time.Minute, 64*time.Minute, 30*time.Minute)
+	s := sessionSummary(28*time.Minute, 0, 64*time.Minute, 30*time.Minute)
 	if !strings.Contains(s, "active 28m") {
 		t.Errorf("active time (under the cap) must be reported, got: %q", s)
 	}
@@ -420,7 +420,7 @@ func TestSessionSummaryExplainsWallInflationAsExcludedSleep(t *testing.T) {
 // A disabled cap (<=0) has nothing to compare against, so the line reports the bare
 // active elapsed with no "cap" clause.
 func TestSessionSummaryOmitsCapWhenDisabled(t *testing.T) {
-	s := sessionSummary(12*time.Minute, 12*time.Minute, 0)
+	s := sessionSummary(12*time.Minute, 0, 12*time.Minute, 0)
 	if !strings.Contains(s, "active 12m") {
 		t.Errorf("expected the active elapsed, got: %q", s)
 	}
@@ -456,7 +456,7 @@ func TestPumpStdoutTeesAllAndNarrates(t *testing.T) {
 	log := &fakeLog{}
 	var echo bytes.Buffer
 
-	pumpStdout(strings.NewReader(in), "implementation-x.jsonl", false, log, &echo)
+	pumpStdout(strings.NewReader(in), "implementation-x.jsonl", false, log, &echo, nil)
 
 	if len(log.teed) != 3 {
 		t.Fatalf("expected all 3 lines teed, got %d: %v", len(log.teed), log.teed)
@@ -480,7 +480,7 @@ func TestPumpStdoutVerboseEchoesRawAndSkipsNarration(t *testing.T) {
 	log := &fakeLog{}
 	var echo bytes.Buffer
 
-	pumpStdout(strings.NewReader(in), "implementation-x.jsonl", true, log, &echo)
+	pumpStdout(strings.NewReader(in), "implementation-x.jsonl", true, log, &echo, nil)
 
 	if len(log.teed) != 2 {
 		t.Fatalf("expected both lines teed, got %d", len(log.teed))
@@ -522,14 +522,14 @@ func TestPumpStderrTeesAllAndReturnsBoundedTail(t *testing.T) {
 // the review stage can say the verdict quoted a block.
 func TestPumpStdoutReadsTheTerminalDispositionOverAQuotedBlock(t *testing.T) {
 	quoted := `{"type":"assistant","message":{"content":[{"type":"text","text":"## Review: #304\n\nFindings:\n- ` + "`Disposition: blocked — x`" + ` in bold slipped past the parser; fixed\n\nDisposition: clear — all findings resolved"}]}}`
-	got := pumpStdout(strings.NewReader(lineToolUse+"\n"+quoted+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	got := pumpStdout(strings.NewReader(lineToolUse+"\n"+quoted+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if got.reviewBlocked {
 		t.Error("a clear terminal Disposition must not report a block")
 	}
 	if !got.reviewQuotedBlocked {
 		t.Error("the quoted blocked line must be reported")
 	}
-	plain := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineBlocked+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	plain := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineBlocked+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if plain.reviewQuotedBlocked {
 		t.Error("a plain blocked verdict quotes nothing")
 	}
@@ -538,11 +538,11 @@ func TestPumpStdoutReadsTheTerminalDispositionOverAQuotedBlock(t *testing.T) {
 // pumpStdout carries the verdict's Disposition line through (#44), so the review
 // stage can record what this review concluded for a re-run over the same commits.
 func TestPumpStdoutReportsTheReviewDisposition(t *testing.T) {
-	blocked := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineBlocked+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	blocked := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineBlocked+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if want := "Disposition: blocked — needs a human call"; blocked.reviewDisposition != want {
 		t.Errorf("reviewDisposition = %q, want %q", blocked.reviewDisposition, want)
 	}
-	none := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineVerdict+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{})
+	none := pumpStdout(strings.NewReader(lineToolUse+"\n"+lineVerdict+"\n"+lineResult), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
 	if none.reviewDisposition != "" {
 		t.Errorf("a verdict with no Disposition line reports none, got %q", none.reviewDisposition)
 	}
@@ -578,6 +578,7 @@ func TestPumpStreamsKeepsStderrOutOfTheTranscript(t *testing.T) {
 		strings.NewReader(warning+"\n"),
 		Options{TranscriptFile: "implementation-x.jsonl", StderrFile: "implementation-x.stderr.log", Log: log},
 		&bytes.Buffer{},
+		nil,
 	)
 
 	transcript := log.files["implementation-x.jsonl"]
@@ -607,6 +608,7 @@ func TestPumpStreamsTeesStderrIntoTheTranscriptByDefault(t *testing.T) {
 		strings.NewReader("make: *** [check] Error 1\n"),
 		Options{TranscriptFile: "gate-check-x.log", Log: log},
 		&bytes.Buffer{},
+		nil,
 	)
 
 	got := log.files["gate-check-x.log"]

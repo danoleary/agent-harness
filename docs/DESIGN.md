@@ -1489,18 +1489,22 @@ own namespace with no edit to the workflow.
   review family's old 15 min cap sat below the idle window, leaving its idle
   watchdog inert so memory-pressured review/install/gate sessions burned to the
   cap (BEH-535/538). On
-  expiry the harness kills the container and treats the session as failed. The cap is enforced against the **wall clock**,
-  not a monotonic timer, so time the host spent asleep counts toward it — a Go
-  `time.AfterFunc` freezes during macOS sleep and once let a container that lost
-  its API stream mid-sleep hang for two days (BEH-386 class). The cap is *evaluated*
-  by a 15 s poll ticker, which is itself monotonic and freezes during sleep, so the
-  kill lands on the first tick after wake — the observed wall-clock kill time can
-  exceed the cap (a 30 min cap once landed at 66 min because the host slept ~36 min,
-  reading as a broken timer). Two refinements keep that honest (BEH-538): when both
-  the cap and the idle window are past, the kill is attributed to whichever deadline
-  came **first** (a session idle since minute 5 is reported as a dead stream, not a
-  late cap), and the kill log surfaces the wall-vs-monotonic gap as `host slept ~36m`
-  so a late kill is never mistaken for a cap-enforcement bug.
+  expiry the harness kills the container and treats the session as failed. The
+  cap is charged **active time** only. It is measured on the monotonic clock, so
+  time the host spent asleep does not count toward it (BEH-608, reversing the
+  earlier wall-clock cap). It is *evaluated* by a 15 s poll ticker, which resumes
+  after wake, so a dead stream is still reaped within the idle window of wake
+  (the BEH-386 no-hang guarantee). Nor does the cap count the time the CLI spends
+  in `api_retry` backoff (#489, ADR-0080): the stream pump opens a retry window on
+  each `system`/`api_retry` event and closes it on the next assistant or user
+  turn or the result, and the watchdog subtracts those windows from the active
+  time. The discount is bounded by the cap, so a CLI that retries forever is
+  still reaped, at twice the cap at most. When both the cap and the idle window
+  are past, the kill is attributed to whichever deadline came **first**
+  (BEH-538). The kill log and the end-of-session `session active … of … cap`
+  line name the sleep (`host also slept ~36m`) and the backoff
+  (`~28m of API retry backoff not counted toward the cap`) left out, so a long
+  wall-clock session is never mistaken for a cap-enforcement bug.
 - **Idle heartbeat (`SESSION_IDLE_TIMEOUT_MS`, default 20 min):** alongside the
   hard cap, every session is watched for stream silence. The watchdog taps the
   docker stdout reader; if no bytes arrive for the idle window the stream is
@@ -1509,7 +1513,7 @@ own namespace with no edit to the workflow.
   The default is deliberately generous: the agent's stream emits nothing between a
   `tool_use` and its `tool_result`, so one long quiet tool call (a `pnpm run build`
   or `test-storybook` run) is legitimately silent for minutes — set the window too
-  low and it reaps a healthy session mid-build. The wall-clock hard cap is the
+  low and it reaps a healthy session mid-build. The hard cap is the
   backstop, so the heartbeat only needs to detect a dead stream sooner than the cap
   would. Set to 0 to disable.
 - **CI watch caps (BEH-414, all configurable; the PR and security-alerts loops' watch, ADR-0063):** poll interval 30 s, poll budget
