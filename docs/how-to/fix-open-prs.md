@@ -109,7 +109,11 @@ commits; the loop never opens a new PR.
 
 Every fix is checked host-side before it is pushed: the conflict session must
 leave a clean tree with `origin/main` in its history, a CI fix must be committed,
-and every Gate must be green. If any check fails, nothing is pushed. After a push,
+and every Gate must be green. If any check fails, nothing is pushed. One
+exception: a Gate killed on its run and its re-run (likely out of memory) over a
+CI fix is inconclusive, not red. The Gates after it still run, and if none is red
+the fix is pushed, with a PR comment naming the Gate it went without; the PR's own
+CI runs the same check (#499, ADR-0084). After a push,
 the loop watches CI until it passes or fails, then runs the retrospective over the
 session transcripts. While a run is in its worktree, `.claude/worktrees/pr-<n>`,
 the worktree is locked (`git worktree list` shows it `locked`). A
