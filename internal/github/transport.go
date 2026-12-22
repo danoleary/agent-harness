@@ -26,11 +26,13 @@ const restTimeout = 60 * time.Second
 var restClient = &http.Client{Timeout: restTimeout}
 
 // maxRESTAttempts bounds one call's attempts (the first plus its retries), and
-// restBackoff is the pause before retry n (1-based), so a network that stays
-// down fails the call in seconds rather than spinning (#444).
-const maxRESTAttempts = 3
+// restBackoff is the pause before retry n (1-based), doubling from 4 s: a
+// network that drops for a few seconds (#495: `no route to host` on the review
+// stage's ticket fetch) gets about half a minute to come back, and one that
+// stays down fails the call rather than spinning (#444).
+const maxRESTAttempts = 4
 
-func restBackoff(n int) time.Duration { return time.Duration(n) * time.Second }
+func restBackoff(n int) time.Duration { return 4 * time.Second << (n - 1) }
 
 // NewTransport is the real GitHub REST transport — the one piece that holds the
 // host-only GH_TOKEN (ADR-0001: the credential stays on the host, never crossing
@@ -100,8 +102,10 @@ func restAttempt(client *http.Client, token, method, path string, body []byte) (
 
 // shouldRetryREST is the retry policy for one failed REST attempt: retry only a
 // request that is safe to repeat (GET, HEAD), and only when GitHub never gave a
-// verdict — a transport error (a timeout, a reset or refused connection, a DNS
-// failure, a connection cut short at EOF) or a gateway error (502/503/504).
+// verdict — a transport error (a timeout, any failed dial, a host or network
+// with no route, a reset, refused or broken connection, a DNS failure, a
+// connection cut short at EOF) or a gateway error (502/503/504). A dial that
+// failed sent nothing, so it is the plainest blip of all (#495).
 // A 4xx is a verdict and never retried. A POST, PATCH or DELETE that timed out
 // may have landed, so repeating it could comment twice or fail on its own effect.
 // It mirrors the CI poller's transient class (internal/ci isTransientErr, #194).
@@ -120,10 +124,17 @@ func shouldRetryREST(method string, status int, err error) bool {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
 	var dnsErr *net.DNSError
 	return errors.As(err, &dnsErr) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EPIPE) ||
 		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF)
 }

@@ -171,7 +171,8 @@ pipeline BEH-NNN:
   if not OK -> record failure
 
   --- retrospective (ALWAYS, even if a prior stage failed — unless implementation
-      was interrupted, held on a red base, already on main, or cap-aborted) ---
+      was interrupted, held on a red base, already on main, or cap-aborted, or
+      review failed hard on a tracker it never reached) ---
   run the retrospective stage (/retrospective over logs/BEH-NNN/, file findings)
   # its value is highest on a failed slice — that's the run worth mining for findings
 
