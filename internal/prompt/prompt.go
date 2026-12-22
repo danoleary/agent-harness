@@ -219,7 +219,8 @@ type Context struct {
 	// which ignores the merge drivers .gitattributes sets (#403).
 	Conflicted []string
 	// Gates are the Consumer's host-side gates, in order. RebaseFix names them so
-	// the session can find the formatter whose check one of them runs (#473).
+	// the session can find the formatter whose check one of them runs (#473);
+	// Implement and Review hand on each one's list command (#496).
 	Gates []Gate
 
 	// Alerts are the open Dependabot alerts on one package that a SecurityFix
