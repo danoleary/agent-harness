@@ -55,6 +55,18 @@ const bashQuirkSteer = "Sandbox bash quirk (BEH-401/BEH-598/BEH-601/BEH-645): th
 // ends with the run. Like bashQuirkSteer it is envelope content on every Stage.
 const backgroundWaitSteer = "Waiting on a long run: when you start a command with run_in_background, rely on its completion notification, which wakes you when the command ends; end your turn rather than poll, sleep or arm a Monitor for it. If you do arm a Monitor, never use `tail -f` as its source: `tail -f` never exits, so the Monitor stays armed after the run ends and keeps your finished session open until the Monitor expires, idle time that counts against the session's time cap. Give a Monitor a source that ends when the run ends instead, an until-loop that exits on the run's summary line or its failure line, e.g. `until grep -qE '<summary line>|<failure line>' <log>; do sleep 5; done; tail -n 20 <log>`."
 
+// gateBeforeCommitSteer keeps a commit from racing the gate it depends on (#494).
+// An implementation session sent a type check and the slice's commit as two tool
+// calls in one turn; the CLI ran them at the same time, the check went red and the
+// commit had already landed, twice, leaving repair commits and a red commit for a
+// bisect to stop on. The base system prompt says to batch independent calls, and
+// a commit reads as independent of the check it waits on. The steer does not offer
+// `gate && git commit` in one call: bashQuirkSteer says to run a gate alone with
+// nothing appended (BEH-645). It leaves alone a commit made on purpose before a
+// gate, which a skill's Finish (#224) and browserTestSteer ask for. It is envelope content
+// on every Stage that hands off a commit.
+const gateBeforeCommitSteer = "A commit waits for the gate it depends on: when a commit should land only on a green gate (a type check or narrow test run after a green test, a build), never send the gate and that commit as parallel tool calls in the same turn. Parallel calls run at the same time, so the commit lands even when the gate goes red, and the branch then carries a red commit and a repair commit after it. Run the gate as its own call, read its result, and commit in a later turn; on red, fix the slice first. This does not forbid a commit your instructions ask for on purpose before a gate runs, so the session's time cap cannot lose the work (commit, run the gate, then amend or fix forward): that commit does not wait on the gate's result."
+
 // Stage names which sandboxed session a prompt drives. It is the one axis the
 // caller chooses; everything that varies within a Stage (resume state, filed
 // findings, CI logs) is a field of Context, so a new variant costs no interface.
@@ -484,9 +496,10 @@ func worktreeAt(slug, worktreePath string) string {
 }
 
 // tddFooter is the shared contract footer for every implementation-stage prompt
-// (fresh, resumed-branch, retry). It structurally guarantees the five
+// (fresh, resumed-branch, retry). It structurally guarantees the six
 // non-overridable envelope items: branch/handoff contract, tracker-off steer,
-// findings steer, bash-quirk steer and background-wait steer.
+// findings steer, bash-quirk steer, background-wait steer and gate-before-commit
+// steer.
 func tddFooter(id, kind, branchPrefix, slug string) string {
 	return join(
 		branchHandoffContract(branchPrefix, slug),
@@ -494,6 +507,7 @@ func tddFooter(id, kind, branchPrefix, slug string) string {
 		implementFindingsSteer,
 		bashQuirkSteer,
 		backgroundWaitSteer,
+		gateBeforeCommitSteer,
 	)
 }
 
@@ -1012,6 +1026,7 @@ func reviewContractFooter(kind, branch string) string {
 		"Do NOT emit or file any harness-improvement findings, and do NOT write `/findings/out.json`. The retrospective tool, running last over every transcript, owns findings now — this is a deliberate change from the skill's default. Your only outputs are your report and any review fixes committed locally.",
 		bashQuirkSteer,
 		backgroundWaitSteer,
+		gateBeforeCommitSteer,
 	)
 }
 
@@ -1226,6 +1241,8 @@ func ciFix(c Context) string {
 		bashQuirkSteer,
 		"",
 		backgroundWaitSteer,
+		"",
+		gateBeforeCommitSteer,
 	)
 	return withFixBody(c, withCheckpoint(c, lines))
 }
@@ -1368,6 +1385,8 @@ func rebaseFix(c Context) string {
 		bashQuirkSteer,
 		"",
 		backgroundWaitSteer,
+		"",
+		gateBeforeCommitSteer,
 	}
 	return withFixBody(c, withCheckpoint(c, lines))
 }
@@ -1417,6 +1436,8 @@ func mergeFix(c Context) string {
 		bashQuirkSteer,
 		"",
 		backgroundWaitSteer,
+		"",
+		gateBeforeCommitSteer,
 	}
 	return withFixBody(c, withCheckpoint(c, lines))
 }

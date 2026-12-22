@@ -50,6 +50,8 @@ func securityFix(c Context) string {
 		bashQuirkSteer,
 		"",
 		backgroundWaitSteer,
+		"",
+		gateBeforeCommitSteer,
 	)
 	return withFixBody(c, lines)
 }
