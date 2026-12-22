@@ -567,3 +567,40 @@ func IsAPITransportError(line string) bool {
 	}
 	return false
 }
+
+// RetryEdge is how one stream-json line moves an api_retry window (#489).
+type RetryEdge int
+
+const (
+	// RetryNone leaves the window as it is.
+	RetryNone RetryEdge = iota
+	// RetryOpen opens the window, or keeps an open one open.
+	RetryOpen
+	// RetryClose closes an open window.
+	RetryClose
+)
+
+// APIRetryEdge reports how a stream-json line moves the api_retry window: the
+// span of active time the CLI spends waiting out a failed API request rather
+// than running the session (#489). A system event of subtype api_retry opens it.
+// The pinned CLI emits one before each retry, whatever the failure: a connection
+// error (error_status null), a 5xx, a 529 or a 429 rate limit. The next turn the
+// CLI hands on closes it: an assistant turn (its synthetic API-error turn
+// included, which ends the retrying), a user turn or the result. Every other
+// event (init, model_fallback, a rate_limit_event, …) and a malformed line leave
+// it as it is.
+func APIRetryEdge(line string) RetryEdge {
+	var e event
+	if err := json.Unmarshal([]byte(line), &e); err != nil {
+		return RetryNone
+	}
+	switch e.Type {
+	case "system":
+		if e.Subtype == "api_retry" {
+			return RetryOpen
+		}
+	case "assistant", "user", "result":
+		return RetryClose
+	}
+	return RetryNone
+}

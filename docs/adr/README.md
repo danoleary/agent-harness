@@ -87,3 +87,4 @@ catches a duplicate there.
 - [ADR-0077](0077-a-saved-conflict-resolution-is-replayed-onto-a-moved-base.md): A saved conflict resolution is replayed onto a moved base, not dropped
 - [ADR-0078](0078-a-resolved-verdict-outlives-the-blocked-label-and-reaches-the-next-run.md): A resolved verdict outlives the blocked label and reaches the next run
 - [ADR-0079](0079-an-api-transport-error-is-infrastructure-not-a-failed-session.md): An API transport error is infrastructure, not a failed session
+- [ADR-0080](0080-the-session-cap-is-not-charged-for-api-retry-backoff.md): The session cap is not charged for api_retry backoff

@@ -366,6 +366,88 @@ func watchLimit(activeElapsed, idleElapsed, hardCap, idle time.Duration) watchVe
 	}
 }
 
+// retryWindows is a concurrency-safe tally of the active (monotonic) time the CLI
+// spent in api_retry backoff (#489): waiting out a failed API request, during a
+// network outage say, rather than running the session. The stdout pump opens a
+// window on each api_retry event and closes it on the next turn
+// (stream.APIRetryEdge); the watchdog reads the tally and leaves it out of the
+// time it charges the cap. now is the clock, time.Now in Run, so the windows are
+// monotonic and exclude host sleep the way the cap does. A nil *retryWindows
+// tallies nothing.
+type retryWindows struct {
+	mu       sync.Mutex
+	now      func() time.Time
+	openedAt time.Time // zero while no window is open
+	spent    time.Duration
+}
+
+func newRetryWindows(now func() time.Time) *retryWindows {
+	return &retryWindows{now: now}
+}
+
+// observe moves the window by one stream line's edge, at the time it was read.
+func (w *retryWindows) observe(edge stream.RetryEdge) {
+	if w == nil || edge == stream.RetryNone {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := w.now()
+	switch {
+	case edge == stream.RetryOpen && w.openedAt.IsZero():
+		w.openedAt = now
+	case edge == stream.RetryClose && !w.openedAt.IsZero():
+		w.spent += now.Sub(w.openedAt)
+		w.openedAt = time.Time{}
+	}
+}
+
+// elapsed is the total active time spent in retry windows so far, an open window
+// counted up to now.
+func (w *retryWindows) elapsed() time.Duration {
+	if w == nil {
+		return 0
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	d := w.spent
+	if !w.openedAt.IsZero() {
+		d += w.now().Sub(w.openedAt)
+	}
+	return d
+}
+
+// chargedElapsed is the active time the cap is charged: activeElapsed less the
+// time spent in api_retry backoff (#489). The discount is bounded by hardCap, so a
+// CLI that retries forever, its api_retry events keeping the heartbeat alive, is
+// still reaped as a cap hit, at twice the cap of active time at most. It returns
+// the charged time and the discount taken.
+func chargedElapsed(activeElapsed, retryElapsed, hardCap time.Duration) (time.Duration, time.Duration) {
+	discount := min(retryElapsed, activeElapsed)
+	if hardCap > 0 {
+		discount = min(discount, hardCap)
+	}
+	return activeElapsed - discount, discount
+}
+
+// watchTick is one watchdog poll's decision: watchLimit over the active time less
+// the api_retry discount, plus the discount, for the kill log. The idle window is
+// not discounted, so a stream that dies inside a retry window is still reaped
+// within idle of its last line.
+func watchTick(activeElapsed, idleElapsed time.Duration, retry *retryWindows, hardCap, idle time.Duration) (watchVerdict, time.Duration) {
+	charged, discount := chargedElapsed(activeElapsed, retry.elapsed(), hardCap)
+	return watchLimit(charged, idleElapsed, hardCap, idle), discount
+}
+
+// retryNote names the api_retry backoff left out of the cap, as context for the
+// kill log and the session summary. It is "" below sleepNoteThreshold.
+func retryNote(discount time.Duration) string {
+	if discount < sleepNoteThreshold {
+		return ""
+	}
+	return fmt.Sprintf(" (~%s of API retry backoff not counted toward the cap)", discount.Round(time.Minute))
+}
+
 // sleepNoteThreshold is the smallest wall-vs-monotonic gap worth reporting. Without
 // a host sleep the two elapsed measurements track within scheduling jitter (well
 // under a second), so a gap this large can only be the host having slept.
@@ -396,10 +478,12 @@ func sleepNote(wallElapsed, monoElapsed time.Duration) string {
 // being blown — the reported-vs-cap mismatch that read as an unenforced cap. A
 // sleepNote is appended when the host slept, so an inflated claude duration is
 // visibly explained as excluded sleep, not an overrun. A disabled cap (<=0) has
-// nothing to compare against, so the cap clause is omitted.
-func sessionSummary(activeElapsed, wallElapsed, hardCap time.Duration) string {
-	note := sleepNote(wallElapsed, activeElapsed)
-	active := activeElapsed.Round(time.Second)
+// nothing to compare against, so the cap clause is omitted. retryDiscount is the
+// api_retry backoff the cap was not charged (#489): the line reports the active
+// time less it, and names it.
+func sessionSummary(activeElapsed, retryDiscount, wallElapsed, hardCap time.Duration) string {
+	note := sleepNote(wallElapsed, activeElapsed) + retryNote(retryDiscount)
+	active := (activeElapsed - retryDiscount).Round(time.Second)
 	if hardCap > 0 {
 		return fmt.Sprintf("session active %s of %s cap%s", active, hardCap, note)
 	}
@@ -449,6 +533,9 @@ func Run(dockerArgs []string, opts Options) Outcome {
 	hb := &heartbeat{}
 	hb.beat(time.Now()) // monotonic-bearing, so time.Since(hb.at()) excludes sleep
 	tappedStdout := heartbeatReader{r: stdout, beat: func() { hb.beat(time.Now()) }}
+	// retry tallies the api_retry backoff the cap is not charged (#489), on the
+	// same monotonic clock.
+	retry := newRetryWindows(time.Now)
 
 	// capKilled records a watchdog cap-kill so the Outcome can flag it. It exits 137
 	// like an OOM, so without this flag the retry loop would re-run the from-scratch
@@ -466,14 +553,14 @@ func Run(dockerArgs []string, opts Options) Outcome {
 			case <-ticker.C:
 				activeElapsed := time.Since(monoStart) // monotonic: excludes host sleep
 				idleElapsed := time.Since(hb.at())     // monotonic: excludes host sleep
-				if v := watchLimit(activeElapsed, idleElapsed, opts.Timeout, opts.IdleTimeout); v.reason != "" {
+				if v, discount := watchTick(activeElapsed, idleElapsed, retry, opts.Timeout, opts.IdleTimeout); v.reason != "" {
 					// Flag a cap-kill before the SIGKILL, so the 137 it produces is read as
 					// terminal, not a bare-retryable OOM (BEH-668). An idle-window kill is
 					// left unflagged — a dead stream stays the retryable host/API-wedge class.
 					if v.capHit {
 						capKilled.Store(true)
 					}
-					note := sleepNote(realNow().Sub(start), activeElapsed)
+					note := sleepNote(realNow().Sub(start), activeElapsed) + retryNote(discount)
 					opts.Log.Event("session ✗ " + v.reason + note + " — killing " + opts.ContainerName)
 					_ = exec.Command("docker", "kill", opts.ContainerName).Run() // allow-unbounded-exec: docker kill from the watchdog itself
 					return
@@ -483,7 +570,7 @@ func Run(dockerArgs []string, opts Options) Outcome {
 	}()
 	defer close(watchdogDone)
 
-	flags, tail := pumpStreams(tappedStdout, stderr, opts, os.Stdout)
+	flags, tail := pumpStreams(tappedStdout, stderr, opts, os.Stdout, retry)
 
 	exitCode := waitExitCode(cmd.Wait())
 
@@ -505,7 +592,9 @@ func Run(dockerArgs []string, opts Options) Outcome {
 	// with any host sleep named so an inflated claude `duration_ms` reads as excluded
 	// sleep, not a blown cap. Skipped on a docker-cannot-start (125): nothing ran.
 	if exitCode != sandbox.ExitCannotStart {
-		opts.Log.Event(sessionSummary(time.Since(monoStart), realNow().Sub(start), opts.Timeout))
+		activeElapsed := time.Since(monoStart)
+		_, discount := chargedElapsed(activeElapsed, retry.elapsed(), opts.Timeout)
+		opts.Log.Event(sessionSummary(activeElapsed, discount, realNow().Sub(start), opts.Timeout))
 	}
 
 	return Outcome{ExitCode: exitCode, CapKilled: capKilled.Load(), UsagePolicyRefusal: flags.usagePolicyRefusal, SpendingCapAbort: flags.spendingCapAbort, SpendingCapResetTime: flags.spendingCapResetTime, ReviewVerdictEmitted: flags.reviewVerdictEmitted, ReviewBlocked: flags.reviewBlocked, ReviewQuotedBlocked: flags.reviewQuotedBlocked, ReviewDisposition: flags.reviewDisposition, TurnZeroNoOp: flags.turnZeroNoOp, NoRealTurns: flags.noRealTurns, APITransportError: flags.apiTransportError, DockerReason: dockerReason, StderrTail: strings.Join(tail, "\n")}
@@ -520,8 +609,9 @@ func (o Options) stderrFile() string {
 }
 
 // pumpStreams drains the container's stdout and stderr side by side until both
-// close: stdout to the transcript, stderr to its stderrFile.
-func pumpStreams(stdout, stderr io.Reader, opts Options, echo io.Writer) (streamFlags, []string) {
+// close: stdout to the transcript, stderr to its stderrFile. retry tallies the
+// stdout's api_retry windows; nil tallies none.
+func pumpStreams(stdout, stderr io.Reader, opts Options, echo io.Writer, retry *retryWindows) (streamFlags, []string) {
 	var (
 		wg    sync.WaitGroup
 		tail  []string
@@ -530,7 +620,7 @@ func pumpStreams(stdout, stderr io.Reader, opts Options, echo io.Writer) (stream
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		flags = pumpStdout(stdout, opts.TranscriptFile, opts.Verbose, opts.Log, echo)
+		flags = pumpStdout(stdout, opts.TranscriptFile, opts.Verbose, opts.Log, echo, retry)
 	}()
 	go func() {
 		defer wg.Done()
@@ -546,14 +636,16 @@ func pumpStreams(stdout, stderr io.Reader, opts Options, echo io.Writer) (stream
 // narration so one bad chunk can't kill the run. It returns the retryable
 // pre-work aborts the stream carried — the terminal usage-policy refusal
 // (BEH-389) and the spending-cap abort (BEH-494) — checked on every line
-// regardless of --verbose so a retryable abort is never missed.
-func pumpStdout(r io.Reader, transcriptFile string, verbose bool, log Logger, echo io.Writer) streamFlags {
+// regardless of --verbose so a retryable abort is never missed. Each line also
+// moves retry's api_retry window (#489), at the time it is read.
+func pumpStdout(r io.Reader, transcriptFile string, verbose bool, log Logger, echo io.Writer, retry *retryWindows) streamFlags {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	var flags streamFlags
 	for sc.Scan() {
 		line := sc.Text()
 		log.TeeLine(transcriptFile, line)
+		retry.observe(stream.APIRetryEdge(line))
 		if stream.IsUsagePolicyRefusal(line) {
 			flags.usagePolicyRefusal = true
 		}
