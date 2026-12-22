@@ -496,7 +496,7 @@ func worktreeAt(slug, worktreePath string) string {
 }
 
 // tddFooter is the shared contract footer for every implementation-stage prompt
-// (fresh, resumed-branch, retry). It structurally guarantees the five
+// (fresh, resumed-branch, retry). It structurally guarantees the six
 // non-overridable envelope items: branch/handoff contract, tracker-off steer,
 // findings steer, bash-quirk steer, background-wait steer and gate-before-commit
 // steer.
@@ -1385,6 +1385,8 @@ func rebaseFix(c Context) string {
 		bashQuirkSteer,
 		"",
 		backgroundWaitSteer,
+		"",
+		gateBeforeCommitSteer,
 	}
 	return withFixBody(c, withCheckpoint(c, lines))
 }
@@ -1434,6 +1436,8 @@ func mergeFix(c Context) string {
 		bashQuirkSteer,
 		"",
 		backgroundWaitSteer,
+		"",
+		gateBeforeCommitSteer,
 	}
 	return withFixBody(c, withCheckpoint(c, lines))
 }

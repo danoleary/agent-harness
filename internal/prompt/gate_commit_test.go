@@ -26,6 +26,8 @@ func TestEveryCommittingStageSaysACommitWaitsForItsGate(t *testing.T) {
 		{"review", Review, Context{Slug: "gh-494", BranchPrefix: testPrefix, WorktreePath: sampleWorktree}},
 		{"ci fix", CIFix, Context{Slug: "gh-494", BranchPrefix: testPrefix, WorktreePath: sampleWorktree, CILogs: sampleCILogs}},
 		{"security fix", SecurityFix, securityFixContext()},
+		{"rebase fix", RebaseFix, Context{Ticket: sample, Slug: "gh-494", BranchPrefix: testPrefix, WorktreePath: sampleWorktree}},
+		{"merge fix", RebaseFix, Context{Ticket: sample, Slug: "gh-494", BranchPrefix: testPrefix, WorktreePath: sampleWorktree, Merge: true}},
 	}
 	for _, tc := range cases {
 		c := tc.c
