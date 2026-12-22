@@ -61,7 +61,7 @@ type baseCheck struct {
 // base, so it runs its base_command over what main changed since the last green
 // base, or is skipped and logged as vacuous on base; one that passes having run
 // zero tests is logged vacuous too, and the green line names them (#497,
-// ADR-0081).
+// ADR-0082).
 //
 // A red counts only if it is red twice: the Gates run once more over the same
 // base before the verdict is written, and a pass on that re-run records the base

@@ -22,7 +22,7 @@ type UntouchedBase struct {
 // base the ticket loop last gated green, empty when there is none. A gate that is
 // not diff-scoped runs as configured. A diff-scoped one runs its base_command
 // with {paths} the paths main changed since that base, so it checks the commits
-// that landed after it (ADR-0081). Without a base_command, an earlier green base,
+// that landed after it (ADR-0082). Without a base_command, an earlier green base,
 // or a non-empty diff from it, the gate is left out and the log says it is
 // skipped as vacuous on base, not passed.
 func (e Env) UntouchedBase(since string) UntouchedBase {

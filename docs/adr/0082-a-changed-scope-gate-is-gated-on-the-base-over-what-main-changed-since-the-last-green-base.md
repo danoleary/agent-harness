@@ -1,4 +1,4 @@
-# ADR-0081: A changed-scope gate is gated on the base over what main changed since the last green base
+# ADR-0082: A changed-scope gate is gated on the base over what main changed since the last green base
 
 - Status: Accepted
 - Date: 2026-12-22

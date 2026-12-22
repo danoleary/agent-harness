@@ -254,7 +254,7 @@ type Gate struct {
 	// diff is empty, so Command selects nothing and passes (#448, ADR-0072).
 	// `{paths}` in it becomes the repo-relative paths the branch's diff touches,
 	// shell-quoted. The implementation stage's base gate runs it too, with
-	// `{paths}` what main changed since the last green base (#497, ADR-0081).
+	// `{paths}` what main changed since the last green base (#497, ADR-0082).
 	// Empty leaves a red diff-scoped gate's base check inconclusive, and skips the
 	// gate on the untouched base as vacuous.
 	BaseCommand string `toml:"base_command"`

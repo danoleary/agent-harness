@@ -324,7 +324,7 @@ loop:
   # (handoff strip BEH-412 / OOM-killed install BEH-523) while still looking ready, so it must be idempotent (BEH-796)
 
   base gate: an untouched base runs every Gate before the session; red twice -> BaseRed  // #125, ADR-0036
-    a gate scoped by the diff against origin/main runs its base_command over what main   // #497, ADR-0081
+    a gate scoped by the diff against origin/main runs its base_command over what main   // #497, ADR-0082
       changed since the last green base; no base_command or no earlier green base ->
       "skipped: vacuous on base", and a gate that ran 0 tests is vacuous, not passed
 

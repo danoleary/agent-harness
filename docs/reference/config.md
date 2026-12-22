@@ -119,7 +119,7 @@ since the last base the loop gated green, so the gate checks the commits that
 landed since then. A diff-scoped gate with no `base_command`, or on the first
 base the harness gates, is logged `skipped: vacuous on base` and is not counted
 as passed. A gate that passes there but reports it ran zero tests is logged as
-vacuous too (ADR-0081). Every other run of the gate uses `command`.
+vacuous too (ADR-0082). Every other run of the gate uses `command`.
 
 A red gate whose log shows an environment failure (the test browser closing, a
 test timeout, a Vite re-optimise and reload, a memory kill, a download failure)
