@@ -47,12 +47,15 @@ type CreatedIssue struct {
 // skip duplicates. Key is the dedup fingerprint recovered from the issue body's
 // marker (empty when the issue carries none). Closed is true when the issue is in
 // a terminal state — a closed match must NOT suppress a re-file, so a wontfix
-// can't permanently mask a real regression.
+// can't permanently mask a real regression. FollowUpOf is the worked ticket a
+// follow-up was filed for, read from its body's footer
+// (findings.ExtractFollowUpOf); empty for any other finding (#491).
 type ExistingFinding struct {
 	Identifier string
 	Title      string
 	Key        string
 	Closed     bool
+	FollowUpOf string
 }
 
 // TicketSource resolves a Key to the ticket context the harness injects into a

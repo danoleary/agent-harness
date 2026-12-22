@@ -98,10 +98,10 @@ func (rep blockedReport) followUpFindings(worked string) []findings.Finding {
 		if body != "" {
 			body += "\n\n"
 		}
-		body += "_Follow-up the implementation session of " + worked + " asked for (#368)._"
+		body += findings.FollowUpFooter(worked)
 		fs = append(fs, findings.Finding{
 			Title: title, Body: body, Audience: findings.AudienceProject,
-			Kind: "follow-up", NeedsHuman: true,
+			Kind: findings.KindFollowUp, NeedsHuman: true,
 		})
 	}
 	return fs

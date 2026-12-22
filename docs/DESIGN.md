@@ -72,6 +72,9 @@ runnable by hand against a ticket id before the next is added:
    and comments them. The same file's `follow_ups` are filed as tickets linked
    to this one, not ready
    ([ADR-0070](https://github.com/danoleary/agent-harness/blob/main/docs/adr/0070-a-session-reports-a-block-or-a-follow-up-in-a-marker.md)).
+   The next session of the ticket is told the follow-ups already filed, and a
+   follow-up that reads as a twin of one of them is skipped rather than filed
+   ([ADR-0081](https://github.com/danoleary/agent-harness/blob/main/docs/adr/0081-a-follow-up-already-filed-for-the-ticket-is-not-filed-again.md)).
    To keep the "recommend close" verdict from firing on valid tickets (BEH-629),
    extraction reads only inline-code spans outside fenced blocks, pairing
    backtick runs by length so a fence can't shift the pairing onto prose (#66);

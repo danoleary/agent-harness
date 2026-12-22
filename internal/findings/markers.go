@@ -84,3 +84,26 @@ var bumpRe = regexp.MustCompile(`\s*<!--\s*occurrences:\s*\d+\s*-->`)
 func WithoutOccurrences(body string) string {
 	return bumpRe.ReplaceAllString(body, "")
 }
+
+// followUpRe matches the footer FollowUpFooter writes, without its emphasis
+// marks, so a tracker that rewrites `_…_` as `*…*` still reads as the same
+// footer. The footer predates #491, so the tickets filed before it read too.
+var followUpRe = regexp.MustCompile(`Follow-up the implementation session of (\S+) asked for`)
+
+// FollowUpFooter is the footer a follow-up ticket's body carries: the worked
+// ticket whose implementation session asked for it in its blocked marker (#368,
+// ADR-0070). ExtractFollowUpOf reads it back, which is how a later run of that
+// ticket finds the follow-ups it already filed (#491).
+func FollowUpFooter(worked string) string {
+	return "_Follow-up the implementation session of " + worked + " asked for (#368)._"
+}
+
+// ExtractFollowUpOf returns the worked ticket a filed follow-up's body names in
+// its FollowUpFooter, or "" for a body with none: a ticket that is no follow-up.
+func ExtractFollowUpOf(body string) string {
+	m := followUpRe.FindStringSubmatch(body)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}

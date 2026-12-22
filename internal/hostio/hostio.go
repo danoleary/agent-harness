@@ -218,6 +218,9 @@ type Findings interface {
 	// AlreadyFiled and RouteFindings leave the finding keys in unsettled out of
 	// the settled classes and the dedup set (filing.Router.Unsettled, #311).
 	AlreadyFiled(findingsDir, teamID string, unsettled []string) []filing.PriorFinding
+	// FiledFollowUps are the titles of the open follow-ups filed for the ticket
+	// key, which its implementation envelope lists (#491).
+	FiledFollowUps(teamID, key string) []string
 	FileFindings(findingsDir, teamID, key string)
 	RouteFindings(findingsDir, teamID, key string, unsettled []string)
 }

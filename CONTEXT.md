@@ -200,7 +200,8 @@ decide something first, giving a reason and questions in `/findings/blocked.json
 Review does not run; the loop labels the ticket blocked, comments the reason and
 questions, and keeps the claim, so no run picks it up until a human removes the
 label. The breaker stays blind. The same marker's `follow_ups` are filed as
-tickets linked to this one, not ready (ADR-0070).
+tickets linked to this one, not ready (ADR-0070); one that reads as a twin of a
+follow-up the ticket already filed is skipped (ADR-0081).
 _Avoid_: outcome, signal, status.
 
 **Landing**:

@@ -61,7 +61,8 @@ block, and files each follow-up as a ticket behind a human.**
 - Follow-ups take the findings path's dedup. A re-run that names the same
   follow-up records a recurrence on the open issue rather than filing a twin,
   but the semantic matcher can also fold a follow-up into an open issue it reads
-  as the same class.
+  as the same class. ADR-0081 also skips a reworded twin of a follow-up the
+  same ticket already filed, and lists the filed ones in the next envelope.
 - A session can still block a ticket it could have worked. The block is the
   session's word; the label puts it in front of a human, who removes it to have
   the ticket worked again.

@@ -313,7 +313,7 @@ func TestSearchFindingsParsesIssuesAndKeys(t *testing.T) {
 				map[string]any{
 					"identifier":  "BEH-406",
 					"title":       "Old wontfix",
-					"description": "no marker here",
+					"description": "no marker here\n\n*Follow-up the implementation session of BEH-400 asked for (#368).*",
 					"state":       map[string]any{"type": "canceled"},
 				},
 			},
@@ -335,6 +335,9 @@ func TestSearchFindingsParsesIssuesAndKeys(t *testing.T) {
 	}
 	if got[1].Key != "" {
 		t.Errorf("findings[1].Key = %q, want empty (no marker)", got[1].Key)
+	}
+	if got[1].FollowUpOf != "BEH-400" {
+		t.Errorf("findings[1].FollowUpOf = %q, want BEH-400, the ticket it is a follow-up of (#491)", got[1].FollowUpOf)
 	}
 
 	// The query must scope by team + the agent-harness label so it only sees

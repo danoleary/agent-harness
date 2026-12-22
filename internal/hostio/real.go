@@ -118,6 +118,16 @@ func (h *Real) AlreadyFiled(findingsDir, teamID string, unsettled []string) []fi
 	return r.AlreadyFiled(findingsDir, teamID)
 }
 
+// FiledFollowUps lists the titles of the open follow-ups filed for key, so its
+// next implementation session does not ask for one again (#491).
+func (h *Real) FiledFollowUps(teamID, key string) []string {
+	r, ok := h.router()
+	if !ok {
+		return nil
+	}
+	return r.FollowUpsOf(teamID, key)
+}
+
 // FileFindings files everything in the dropbox to the Consumer's tracker. This is
 // the plain, audience-blind sink for findings the harness writes itself (the
 // red-base finding, the PR loop's): they are harness friction by construction, so

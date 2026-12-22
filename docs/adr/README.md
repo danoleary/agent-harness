@@ -88,3 +88,4 @@ catches a duplicate there.
 - [ADR-0078](0078-a-resolved-verdict-outlives-the-blocked-label-and-reaches-the-next-run.md): A resolved verdict outlives the blocked label and reaches the next run
 - [ADR-0079](0079-an-api-transport-error-is-infrastructure-not-a-failed-session.md): An API transport error is infrastructure, not a failed session
 - [ADR-0080](0080-the-session-cap-is-not-charged-for-api-retry-backoff.md): The session cap is not charged for api_retry backoff
+- [ADR-0081](0081-a-follow-up-already-filed-for-the-ticket-is-not-filed-again.md): A follow-up already filed for the ticket is not filed again
