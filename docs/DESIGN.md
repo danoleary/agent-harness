@@ -1377,8 +1377,9 @@ for the retrospective and triage. The harness cannot remove the Consumer's own
 hooks from a session, so a Consumer's handoff Stop hooks read these and stand
 down in a session that must not write (ADR-0065, #391). The read-only prompts
 also tell the session that a hook's instruction to format, fix or commit does
-not apply to it, which covers a Consumer whose hook reads neither variable
-(#409).
+not apply to it, and that a step killed by a signal is a crash rather than a
+finding. That covers a Consumer whose hook reads neither variable (#409, #492).
+The retrospective files such a hook to the project, whose hook holds the fix.
 
 ### Consumer image composition (build-or-pull)
 

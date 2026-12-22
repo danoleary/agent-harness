@@ -55,6 +55,18 @@ which session it is in.
    absent as an environment fault and does not block. A worktree re-created
    from its branch (#384) has no ignored files such as `node_modules`.
 
+6. **A check killed by a signal is a crash, and a hook that never stands down
+   is the project's to fix** (#492). In herd a retrospective's check Stop hook,
+   which read no `HARNESS_SESSION_READ_ONLY`, ran the full `pnpm run check`. The
+   type-aware lint step was SIGKILLed out of memory, and the hook told the
+   session to fix lint and re-commit. The read-only prompts now name a step
+   killed by a signal (SIGKILL, exit 137) as a crash beside a missing module,
+   and the env reference's guard treats it as an environment fault. The guard
+   itself belongs in the Consumer's hook, as point 3 says, so the retrospective
+   files a hook that does not stand down to the project, not the harness. Filed
+   to the harness, the same finding recurred seven times with no fix the
+   harness could make.
+
 ## Consequences
 
 - A Consumer whose Stop hooks read neither variable still runs them in the
