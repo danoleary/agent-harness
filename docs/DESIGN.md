@@ -754,6 +754,8 @@ pipeline (one PR, worktree .claude/worktrees/pr-<n> on the PR's head branch):
       did not touch, is re-run once before it refuses the fix (#167); a kill
       waits 30s before its re-run, and a re-run with an infrastructure
       signature too is infra, not a test failure (#472)
+    a gate killed on its run and its re-run is inconclusive, not red: the      // #499, ADR-0084
+      gates after it run; none red -> push, run log + PR comment name the gate
     a human branch is never reactively rebased (CIWatch.KeepHistory)
     CI still pending past the poll budget -> ci.Outcome.Pending, unknown not red:  // #421, ADR-0069
       narrate "⧗ CI still pending past the poll budget (not a red CI) on <checks> after <d> of polling

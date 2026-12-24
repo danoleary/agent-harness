@@ -2,6 +2,8 @@ package fix
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -234,5 +236,89 @@ func TestACIFixThatCommittedACodeChangeIsGated(t *testing.T) {
 	}
 	if runs := gateRuns(h); !reflect.DeepEqual(runs, []string{"gate-cifix1-check", "gate-cifix1-merge-check"}) {
 		t.Errorf("gate runs = %v, want the branch gate then the merge gate", runs)
+	}
+}
+
+// killedLint is an Env whose gates are #499's: a type-aware lint the sandbox's
+// memory SIGKILLs on every run, then a format check. format is the format
+// check's outcome. The CIFix session commits the regenerated file the red CI
+// check asked for.
+func killedLint(t *testing.T, format session.Outcome) (Env, *gittest.Repo, *hostio.Fake) {
+	t.Helper()
+	e, repo := gatedCIEnv(t, func(repo *gittest.Repo, h *hostio.Fake) {
+		repo.Commit(h.Worktree(), "src/generated/routes.ts", "export const routes = [];\n", "regenerate the routes file")
+	})
+	e.Cfg.Gates = []config.Gate{{Name: "lint", Command: "pnpm run lint:types"}, {Name: "format", Command: "pnpm run format:check"}}
+	h := e.Host.(*hostio.Fake)
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if !strings.Contains(s.Label, "-lint") {
+			return format
+		}
+		if err := os.WriteFile(filepath.Join(e.Log.Dir, s.Label+".log"), []byte(lintKilled), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return session.Outcome{ExitCode: 2}
+	}
+	return e, repo, h
+}
+
+// #499, replayed: the auto-fix regenerated a generated file, and the host gate's
+// type-aware lint was SIGKILLed on its run and on its re-run, as it is on the
+// untouched base in the same sandbox. The kill says nothing of the fix, so the
+// gate is inconclusive, not red: the gates after it still run, and the fix is
+// pushed for the PR's own CI to judge.
+func TestACIFixWhoseGateWasKilledTwiceIsPushedWithTheGateInconclusive(t *testing.T) {
+	e, _, h := killedLint(t, session.Outcome{})
+	g := e.GatedCI(Target{Slug: "proj-1"})
+
+	if err := g.Fix(ci.FixInput{Logs: "routes.ts is out of date", LogAvailable: true}); err != nil {
+		t.Fatalf("a fix whose only red is a gate killed twice is pushed, got %v", err)
+	}
+	if g.Accepted != 1 {
+		t.Errorf("Accepted = %d, want the fix accepted for the push", g.Accepted)
+	}
+	if runs := gateRuns(h); !reflect.DeepEqual(runs, []string{"gate-cifix1-lint", "gate-cifix1-lint-rerun", "gate-cifix1-format"}) {
+		t.Errorf("gate runs = %v, want the killed lint, its re-run, then the format check", runs)
+	}
+	want := []Inconclusive{{Attempt: 1, Gate: "lint"}}
+	if !reflect.DeepEqual(g.Inconclusive, want) {
+		t.Errorf("Inconclusive = %+v, want %+v", g.Inconclusive, want)
+	}
+	if log := runLog(t, e); !strings.Contains(log, `pushing auto-fix 1 without the verdict of gate \"lint\", which was killed twice`) {
+		t.Errorf("the run log does not record the inconclusive gate:\n%s", log)
+	}
+}
+
+// A gate killed twice vouches for nothing, but it does not excuse the gates after
+// it: a real red there still refuses the fix.
+func TestACIFixRedOnAGateAfterAKilledOneIsRefused(t *testing.T) {
+	e, _, _ := killedLint(t, session.Outcome{ExitCode: 1, StderrTail: "src/generated/routes.ts: not formatted"})
+	g := e.GatedCI(Target{Slug: "proj-1"})
+
+	err := g.Fix(ci.FixInput{Logs: "routes.ts is out of date", LogAvailable: true})
+	if err == nil || !strings.Contains(err.Error(), `gate "format" is red`) {
+		t.Fatalf("err = %v, want the format gate's red to refuse the fix", err)
+	}
+	if g.Accepted != 0 {
+		t.Errorf("Accepted = %d, want nothing pushed", g.Accepted)
+	}
+}
+
+// The merge gate is the same gate over the fix merged with origin/main, so a kill
+// there is inconclusive too, and is recorded as the merge's.
+func TestACIFixWhoseMergeGateWasKilledTwiceIsPushed(t *testing.T) {
+	e, repo, h := killedLint(t, session.Outcome{})
+	repo.Merge("other.txt", "main moved\n", "a sibling lands on main")
+	g := e.GatedCI(Target{Slug: "proj-1"})
+
+	if err := g.Fix(ci.FixInput{Logs: "routes.ts is out of date", LogAvailable: true}); err != nil {
+		t.Fatalf("a fix whose only reds are kills is pushed, got %v", err)
+	}
+	if runs := gateRuns(h); len(runs) != 6 {
+		t.Errorf("gate runs = %v, want lint, its re-run and format, on the branch and merged", runs)
+	}
+	want := []Inconclusive{{Attempt: 1, Gate: "lint"}, {Attempt: 1, Gate: "lint", Merged: true}}
+	if !reflect.DeepEqual(g.Inconclusive, want) {
+		t.Errorf("Inconclusive = %+v, want %+v", g.Inconclusive, want)
 	}
 }

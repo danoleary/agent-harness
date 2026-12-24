@@ -246,6 +246,70 @@ func TestFixRunsTheCIFixSessionAndGatesItsCommit(t *testing.T) {
 	}
 }
 
+// #499: the host gate over the CIFix commit was SIGKILLed on its run and its
+// re-run, on the branch and merged with origin/main. The kill is the host's
+// memory, not the fix, so the gate is inconclusive: the fix is pushed, and the PR
+// says which gate it went without, for its own CI to judge.
+func TestFixPushesPastAGateKilledTwiceAndSaysSoOnThePR(t *testing.T) {
+	h, it, repo := prHost(t, harnessItem(CIRed))
+	h.AgentFn = func(_ int, run hostio.AgentRun) session.Outcome {
+		if run.Label == "cifix-1" {
+			repo.Commit(h.Worktree(), "src/generated/routes.ts", "export const routes = [];\n", "Regenerate the routes file")
+		}
+		return session.Outcome{}
+	}
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if strings.HasPrefix(s.Label, "gate-") {
+			return session.Outcome{ExitCode: 2, StderrTail: "eslint: signal: killed\nmake: *** [Makefile:41: lint] Error 2\n"}
+		}
+		return session.Outcome{}
+	}
+	var fixErr error
+	h.CIFn = func(w hostio.CIWatch) ci.Outcome {
+		fixErr = w.Fix(ci.FixInput{Logs: "routes.ts is out of date", LogAvailable: true})
+		return ci.Outcome{OK: true, Reason: "green after the fix"}
+	}
+
+	res := Fix(h, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if fixErr != nil {
+		t.Fatalf("a fix red only on a gate killed twice is pushed, got %v", fixErr)
+	}
+	if res.Disposition != stages.Shipped {
+		t.Errorf("Disposition = %v, want Shipped", res.Disposition)
+	}
+	if len(h.PRComments) != 1 || h.PRComments[0].Number != it.PR.Number {
+		t.Fatalf("PR comments = %+v, want one on #%d", h.PRComments, it.PR.Number)
+	}
+	body := h.PRComments[0].Body
+	for _, want := range []string{"inconclusive", `gate "check" over auto-fix 1`, `gate "check" over auto-fix 1 merged with origin/main`, "killed twice"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the PR comment does not say %q:\n%s", want, body)
+		}
+	}
+}
+
+// A fix every gate passed says nothing extra on the PR.
+func TestFixPostsNoInconclusiveCommentOverGreenGates(t *testing.T) {
+	h, it, repo := prHost(t, harnessItem(CIRed))
+	h.AgentFn = func(_ int, run hostio.AgentRun) session.Outcome {
+		if run.Label == "cifix-1" {
+			repo.Commit(h.Worktree(), "thing.go", "package thing\n", "Fix TestThing")
+		}
+		return session.Outcome{}
+	}
+	h.CIFn = func(w hostio.CIWatch) ci.Outcome {
+		_ = w.Fix(ci.FixInput{Logs: "FAIL TestThing", LogAvailable: true})
+		return ci.Outcome{OK: true}
+	}
+
+	Fix(h, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if len(h.PRComments) != 0 {
+		t.Errorf("PR comments = %+v, want none over green gates", h.PRComments)
+	}
+}
+
 // #396: a CIFix session that committed nothing gets the re-trigger commit, and
 // its unchanged tree is not gated on the branch again. origin/main has moved past
 // the branch, so the merge CI checks is still gated.

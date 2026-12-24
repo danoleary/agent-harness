@@ -76,6 +76,7 @@ type Fake struct {
 	CreatePRErr  error
 	LabelErr     error
 	EditPRErr    error
+	CommentPRErr error
 	PRThere      bool
 	OpenPRThere  bool
 	ChecksOK     bool
@@ -119,6 +120,14 @@ type Fake struct {
 	PRLabels []string
 	// PREdits are the PR titles and descriptions EditPR wrote, in order.
 	PREdits []PREdit
+	// PRComments are the comments CommentPR posted, in order.
+	PRComments []PRComment
+}
+
+// PRComment is one CommentPR call.
+type PRComment struct {
+	Number int
+	Body   string
 }
 
 // PREdit is one EditPR call.
@@ -248,6 +257,15 @@ func (f *Fake) EditPR(number int, title, body string) error {
 		return f.EditPRErr
 	}
 	f.PREdits = append(f.PREdits, PREdit{Number: number, Title: title, Body: body})
+	return nil
+}
+
+func (f *Fake) CommentPR(number int, body string) error {
+	f.record("comment-pr %d", number)
+	if f.CommentPRErr != nil {
+		return f.CommentPRErr
+	}
+	f.PRComments = append(f.PRComments, PRComment{Number: number, Body: body})
 	return nil
 }
 

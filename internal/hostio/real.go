@@ -309,6 +309,12 @@ func (h *Real) EditPR(number int, title, body string) error {
 	return github.NewPulls(github.NewGhTransport(h.cfg.ProjectPath), "{owner}/{repo}").Edit(number, title, body)
 }
 
+// CommentPR posts a comment on the PR's conversation through the REST issues
+// endpoint.
+func (h *Real) CommentPR(number int, body string) error {
+	return github.NewPulls(github.NewGhTransport(h.cfg.ProjectPath), "{owner}/{repo}").Comment(number, body)
+}
+
 // PRNumber reads the PR number off the URL `gh pr create` printed
 // (`https://github.com/<owner>/<repo>/pull/<n>`).
 func PRNumber(url string) (int, error) {

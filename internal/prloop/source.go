@@ -869,7 +869,7 @@ func (s *Source) attemptComment(c Candidate) string {
 	if c.Unpushed {
 		retry = " The previous attempt at this head pushed nothing, so it is trying again."
 	}
-	return fmt.Sprintf("%s\nagent-harness is fixing the %s at `%s` (attempt %d of %d): %s. It pushes only if the result passes every gate.%s",
+	return fmt.Sprintf("%s\nagent-harness is fixing the %s at `%s` (attempt %d of %d): %s. It pushes only if no gate is red over the result.%s",
 		attemptMarker(c.PR.HeadSHA, c.Kind), c.Kind.describe(), short(c.PR.HeadSHA), c.Attempts+1, s.opts.MaxAttempts, planFor(c.Item), retry)
 }
 

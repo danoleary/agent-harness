@@ -490,6 +490,7 @@ func (r *run) watch() stages.Result {
 	res := r.h.WatchCI(hostio.CIWatch{Fix: gated.Fix, KeepHistory: !r.it.Harness})
 	r.sessions = r.sessions || gated.Attempts > 0
 	r.pushed = r.pushed || gated.Accepted > 0
+	r.reportInconclusive(gated.Inconclusive)
 	switch {
 	case res.OK:
 		r.log.Event(who + " ✓ " + res.Reason)
@@ -519,6 +520,25 @@ func (r *run) watch() stages.Result {
 		return stages.Result{Disposition: stages.Shipped}
 	}
 	return stages.Result{}
+}
+
+// reportInconclusive says on the PR which host gates a pushed fix went without
+// because they were killed twice, likely for memory (#499): the harness did not
+// see them pass, so the PR's own CI is their verdict. Best-effort: a failure is
+// narrated, and the run log records each gate in any case.
+func (r *run) reportInconclusive(gates []fix.Inconclusive) {
+	if len(gates) == 0 {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("agent-harness pushed its CI fix without the verdict of these host-side gates. Each was killed twice (likely out of memory), on its run and on its re-run, so it neither passed nor failed the fix:\n\n")
+	for _, g := range gates {
+		fmt.Fprintf(&b, "- %s\n", g)
+	}
+	b.WriteString("\nA kill says the host was short of memory, not that the fix is wrong, so the gate is inconclusive, not red. This PR's own CI runs the same checks and is their verdict.\n")
+	if err := r.h.CommentPR(r.it.PR.Number, b.String()); err != nil {
+		r.log.Event(fmt.Sprintf("%s … warning: could not say on %s which gates were inconclusive: %v", who, Key(r.it.PR.Number), err))
+	}
 }
 
 // prTicket is the PR as the sessions' prompts see it: the intent is the PR's

@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -208,6 +209,13 @@ func (e Env) GatesOver(labelPrefix string, fixed []string) GateResult {
 // gates is Gates, with the files the fix changed when there is a fix to compare
 // against (nil when there is none).
 func (e Env) gates(labelPrefix string, fixed []string) GateResult {
+	res, _ := e.gatesThrough(labelPrefix, fixed, false)
+	return res
+}
+
+// gatesThrough is gates; pastKills runs it as [Env.gatesPastKills] does, and
+// returns the gates it passed over as inconclusive.
+func (e Env) gatesThrough(labelPrefix string, fixed []string, pastKills bool) (GateResult, []string) {
 	// A docs-only diff (root markdown / docs/**) feeds none of the gates, so the heavy
 	// host re-run validates nothing a prose edit could break — skip it and treat the
 	// gate as green (BEH-687). Read fresh here, not once up front: an earlier
@@ -217,13 +225,37 @@ func (e Env) gates(labelPrefix string, fixed []string) GateResult {
 	wt := e.Host.Worktree()
 	if wt.DocsOnly(e.Cfg.DocsOnlyExcludedRoots) {
 		e.Log.Event(e.Who + " · host gate skipped — diff touches only docs/prose paths no gate depends on (BEH-687)")
-		return GateResult{}
+		return GateResult{}, nil
 	}
 	gates := e.toRun(wt, true)
 	if len(gates) == 0 {
-		return GateResult{}
+		return GateResult{}, nil
 	}
-	return e.gatesIn(wt.Path(), gates, labelPrefix, fixed)
+	if pastKills {
+		return e.gatesPastKills(wt.Path(), gates, labelPrefix, fixed)
+	}
+	return e.gatesIn(wt.Path(), gates, labelPrefix, fixed), nil
+}
+
+// gatesPastKills is [Env.gatesIn], except that a gate killed on its run and on
+// its re-run is inconclusive, not red (#499): the kill says the host is short of
+// memory, not that the tree is wrong, so the gates after it still run, and only
+// a red of theirs is the result. It returns the names of the gates killed twice.
+func (e Env) gatesPastKills(worktreePath string, gates []config.Gate, labelPrefix string, fixed []string) (GateResult, []string) {
+	var killed []string
+	for {
+		res := e.gatesIn(worktreePath, gates, labelPrefix, fixed)
+		if res.Green() || !res.KilledTwice() {
+			return res, killed
+		}
+		killed = append(killed, res.FailedGate)
+		e.Log.Event(fmt.Sprintf("%s ⚠ gate %q is inconclusive: it was killed twice (likely OOM), so it neither passed nor failed the tree — running the gates after it (#499)", e.Who, res.FailedGate))
+		i := slices.IndexFunc(gates, func(g config.Gate) bool { return g.Name == res.FailedGate })
+		gates = gates[i+1:]
+		if len(gates) == 0 {
+			return GateResult{Logs: res.Logs}, killed
+		}
+	}
 }
 
 // toRun is the gates to run over wt: all of them, less, when the Env honours
@@ -412,6 +444,30 @@ type GatedCI struct {
 	// together, so a fix that changed nothing over an unmoved origin/main is not
 	// gated merged again (#396).
 	merged mergedPair
+	// Inconclusive is each gate killed on its run and its re-run over a fix the
+	// watch accepted, in the order they ran (#499, ADR-0084). The fix was pushed without
+	// that gate's verdict, for the PR's own CI to judge; the loop says so on the
+	// PR.
+	Inconclusive []Inconclusive
+}
+
+// Inconclusive is one gate that was killed twice (likely OOM) over an accepted
+// auto-fix, so it neither passed nor failed it (#499).
+type Inconclusive struct {
+	// Attempt is the auto-fix the gate ran over.
+	Attempt int
+	// Gate is the gate's name.
+	Gate string
+	// Merged is set when it was the gate over the fix merged with origin/main.
+	Merged bool
+}
+
+// String is the gate as the run log and the PR comment name it.
+func (i Inconclusive) String() string {
+	if i.Merged {
+		return fmt.Sprintf("gate %q over auto-fix %d merged with %s", i.Gate, i.Attempt, gitpkg.BaseRef)
+	}
+	return fmt.Sprintf("gate %q over auto-fix %d", i.Gate, i.Attempt)
 }
 
 // mergedPair is one tree gated merged with one origin/main commit.
@@ -443,23 +499,41 @@ func (g *GatedCI) Fix(in ci.FixInput) error {
 	}
 	label := fmt.Sprintf("gate-cifix%d", g.Attempts)
 	var gate GateResult
+	var killed []string
 	fixed, err := wt.ChangedSince(before)
 	switch {
 	case before == "" || err != nil:
-		gate = g.env.Gates(label)
+		gate, killed = g.env.gatesThrough(label, nil, true)
 	case len(fixed) == 0:
 		g.env.Log.Event(fmt.Sprintf("%s · no code change from auto-fix %d — skipping the host re-gate of the branch (#396)", g.env.Who, g.Attempts))
 	default:
-		gate = g.env.GatesOver(label, fixed)
+		gate, killed = g.env.gatesThrough(label, fixed, true)
 	}
 	if !gate.Green() {
 		return fmt.Errorf("gate %q is red over auto-fix %d (exit %d) — not pushing", gate.FailedGate, g.Attempts, gate.Outcome.ExitCode)
 	}
-	if err := g.mergeGate(label); err != nil {
+	killedMerged, err := g.mergeGate(label)
+	if err != nil {
 		return err
 	}
+	g.accept(killed, false)
+	g.accept(killedMerged, true)
 	g.Accepted++
 	return nil
+}
+
+// accept records the gates killed twice over the fix being accepted as
+// inconclusive, and says in the run log that it is pushed without them.
+func (g *GatedCI) accept(killed []string, merged bool) {
+	for _, name := range killed {
+		i := Inconclusive{Attempt: g.Attempts, Gate: name, Merged: merged}
+		g.Inconclusive = append(g.Inconclusive, i)
+		over := ""
+		if merged {
+			over = " over it merged with " + gitpkg.BaseRef
+		}
+		g.env.Log.Event(fmt.Sprintf("%s ⚠ pushing auto-fix %d without the verdict of gate %q%s, which was killed twice (likely OOM) — the PR's own CI runs the same check (#499)", g.env.Who, g.Attempts, name, over))
+	}
 }
 
 // mergeGateTailLines bounds the red merge gate's log the next CIFix session gets.
@@ -474,14 +548,15 @@ const mergeGateTailLines = 200
 // it refuses with [ci.ErrFixRefused] and keeps the gate's output for the next
 // attempt. A docs-only branch is not gated here, as on the branch, and nor is a
 // tree this watch already gated green merged with the same origin/main (#396).
-func (g *GatedCI) mergeGate(label string) error {
+// A gate killed twice is inconclusive here too, and is returned (#499).
+func (g *GatedCI) mergeGate(label string) ([]string, error) {
 	e := g.env
 	if err := e.Host.FetchMain(); err != nil {
 		e.Log.Event(e.Who + " … warning: could not refresh origin/main before gating the fix merged with it: " + err.Error())
 	}
 	wt := e.Host.Worktree()
 	if wt.IsRebasedOnto(gitpkg.BaseRef) || wt.DocsOnly(e.Cfg.DocsOnlyExcludedRoots) {
-		return nil
+		return nil, nil
 	}
 	// A tree or origin/main that cannot be read records nothing, so never matches.
 	var pair mergedPair
@@ -492,16 +567,16 @@ func (g *GatedCI) mergeGate(label string) error {
 	}
 	if pair != (mergedPair{}) && pair == g.merged {
 		e.Log.Event(fmt.Sprintf("%s · auto-fix %d is the tree already gated green merged with %s %s — not gating it again (#396)", e.Who, g.Attempts, gitpkg.BaseRef, shortSHA(base)))
-		return nil
+		return nil, nil
 	}
 	// The gates the branch skipped are skipped merged too, without saying so again.
 	gates := e.toRun(wt, false)
 	if len(gates) == 0 {
-		return nil
+		return nil, nil
 	}
 	m, err := wt.TrialMerge(gitpkg.BaseRef)
 	if err != nil {
-		return fmt.Errorf("could not merge auto-fix %d with %s to gate it as CI will (%v) — not pushing", g.Attempts, gitpkg.BaseRef, err)
+		return nil, fmt.Errorf("could not merge auto-fix %d with %s to gate it as CI will (%v) — not pushing", g.Attempts, gitpkg.BaseRef, err)
 	}
 	defer func() {
 		if err := m.Remove(); err != nil {
@@ -509,20 +584,20 @@ func (g *GatedCI) mergeGate(label string) error {
 		}
 	}()
 	if len(m.Conflicts) > 0 {
-		return fmt.Errorf("auto-fix %d conflicts with %s in %s — not pushing", g.Attempts, gitpkg.BaseRef, strings.Join(m.Conflicts, ", "))
+		return nil, fmt.Errorf("auto-fix %d conflicts with %s in %s — not pushing", g.Attempts, gitpkg.BaseRef, strings.Join(m.Conflicts, ", "))
 	}
 	e.Log.Event(fmt.Sprintf("%s · gating auto-fix %d merged with %s, as CI checks it (#259)", e.Who, g.Attempts, gitpkg.BaseRef))
 	if !e.provisionIn(m.Path(), "prep-"+strings.TrimPrefix(label, "gate-")+"-merge") {
-		return fmt.Errorf("post_create could not run in the trial merge of auto-fix %d — not pushing", g.Attempts)
+		return nil, fmt.Errorf("post_create could not run in the trial merge of auto-fix %d — not pushing", g.Attempts)
 	}
-	gate := e.gatesIn(m.Path(), gates, label+"-merge", nil)
+	gate, killed := e.gatesPastKills(m.Path(), gates, label+"-merge", nil)
 	if gate.Green() {
 		g.merged = pair
-		return nil
+		return killed, nil
 	}
 	e.Log.Event(fmt.Sprintf("%s ✗ gate %q is red over auto-fix %d merged with %s, though green on the branch alone — not pushing; the next attempt works from its output (#259)", e.Who, gate.FailedGate, g.Attempts, gitpkg.BaseRef))
 	g.refusal = mergeRefusal(g.Attempts, gate, tailLines(e.gateLog(gate.Log), mergeGateTailLines))
-	return fmt.Errorf("gate %q is red over auto-fix %d merged with %s (exit %d), though green on the branch alone — not pushing: %w", gate.FailedGate, g.Attempts, gitpkg.BaseRef, gate.Outcome.ExitCode, ci.ErrFixRefused)
+	return nil, fmt.Errorf("gate %q is red over auto-fix %d merged with %s (exit %d), though green on the branch alone — not pushing: %w", gate.FailedGate, g.Attempts, gitpkg.BaseRef, gate.Outcome.ExitCode, ci.ErrFixRefused)
 }
 
 // mergeRefusal is what the attempt after a refused fix is handed as its logs: why

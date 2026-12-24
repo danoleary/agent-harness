@@ -195,6 +195,9 @@ type Remote interface {
 	// EditPR replaces the title and description of the open PR numbered number.
 	// The PR loop rewrites the ADR numbers a conflict resolution moved (#267).
 	EditPR(number int, title, body string) error
+	// CommentPR posts body on the conversation of the open PR numbered number.
+	// The PR loop records a fix it pushed past an inconclusive gate (#499).
+	CommentPR(number int, body string) error
 	PRExists() bool
 	OpenPRExists() bool
 	ChecksReadable() (bool, string)
