@@ -1293,6 +1293,17 @@ const commitBeforeVerifySteer = "Commit the fix before any long verification run
 // CI's runner exposes and the sandbox does not.
 const redOnRerunSteer = "This check already failed on a CI re-run of the same commit: the harness re-ran the failed checks once before this session, and they were red again. A pass in the sandbox does not make it a cancelled run, and neither does a missing log — look for a timing or environment race in the failing step (an unawaited goroutine or process, a fixed sleep or short timeout, ordering a slower or more loaded runner breaks, an env var, path or tool the sandbox has and CI lacks) and fix it in the code. Make no commit only if you can name why CI failed twice and why that is not the code's to fix."
 
+// unreproducibleStepSteer tells a CI-fix session that a green local run of a
+// step the sandbox skips or cannot start is no verdict on it (#519). In the
+// incident CI's build job prerendered the root page and failed on a module-load
+// fault in the Worker bundle; the project's local build was green in the sandbox
+// because its sandbox marker env turned prerender off, and with the marker unset
+// the Worker runtime would not start. No command in the sandbox ran the failing
+// step, and the session diagnosed it by reading the minified bundle. A runtime
+// the Consumer's image cannot start is the Consumer's to fix in its image
+// (ADR-0008); the harness can only stop the green from reading as a pass.
+const unreproducibleStepSteer = "Check that your local run actually runs the step CI failed on. A project may turn a step off, or narrow it, when an env var that marks the sandbox is set (a prerender or other full-build step, a browser or end-to-end run), and a step may need a runtime the sandbox cannot start (a JS Worker runtime, a browser, a VM): read the failing step's command in CI against the local command and the env it sees, and unset that marker to match CI. If the failing step still does not run here, a green local run proves nothing about it: it is not a reproduction, so it does not show the red was a one-off and is no reason to make no commit. Diagnose from the CI log and the code or built output instead, commit the fix you can defend from them, and say in its commit message that it is unverified in the sandbox and that the PR's CI is its check."
+
 func ciFix(c Context) string {
 	t, branch, worktreePath := c.Ticket, c.branch(), c.WorktreePath
 	logFraming, job := ciFixLogSteer(branch, defang(c.CILogs), c.CILogAvailable)
@@ -1307,6 +1318,7 @@ func ciFix(c Context) string {
 	lines = append(lines, logFraming...)
 	lines = append(lines, "")
 	lines = append(lines, job...)
+	lines = append(lines, "", unreproducibleStepSteer)
 	if c.CIRedOnRerun {
 		lines = append(lines, "", redOnRerunSteer)
 	}
@@ -1314,7 +1326,7 @@ func ciFix(c Context) string {
 		"",
 		"This sandbox has NO network and NO `gh` — the harness already fetched (or failed to fetch) those logs for you host-side. The logs above are all you get; do NOT try to run `gh`, `git fetch`, or any network command to fetch the CI logs, the run, or anything else yourself — it will only fail with `command not found` / no route to host and burn a turn. Work from the logs above plus local reproduction.",
 		"",
-		"Escape hatch — do NOT fabricate a commit. If you reproduce every failing gate locally and they all pass (the red is a cancelled or superseded run, not a reproducible code defect), then make NO commit at all and stop. Do NOT manufacture a speculative or unrelated change (a throwaway story, a no-op tweak, a base-refresh merge that fixes nothing you reproduced) just to give the loop something to push — that only pollutes the PR with unverified commits. When you leave the worktree clean with no new commit, the harness re-triggers CI itself with an empty commit, which clears a cancelled/superseded run. Only commit a fix for a failure you actually reproduced.",
+		"Escape hatch — do NOT fabricate a commit. If you reproduce every failing gate locally and they all pass (the red is a cancelled or superseded run, not a reproducible code defect), then make NO commit at all and stop. Do NOT manufacture a speculative or unrelated change (a throwaway story, a no-op tweak, a base-refresh merge that fixes nothing you reproduced) just to give the loop something to push — that only pollutes the PR with unverified commits. When you leave the worktree clean with no new commit, the harness re-triggers CI itself with an empty commit, which clears a cancelled/superseded run. Only commit a fix for a failure you actually reproduced, or, for a failing step the sandbox cannot run (see above), one you can defend from the CI log and the code and mark unverified in the sandbox.",
 		"",
 		browserTestSteer,
 		"",

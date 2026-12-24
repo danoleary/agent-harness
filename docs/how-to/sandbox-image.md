@@ -65,6 +65,19 @@ docker run --rm -e PROJECT_PATH=/tmp myproject-agent-harness:latest bash -c 'com
 From a harness checkout, `scripts/check-sandbox-image.sh <image> <tool>...` checks
 several tools at once.
 
+### A step that cannot run in the sandbox
+
+A CI-fix session can only reproduce a CI step its sandbox can run. If your
+project turns a step off when an env var marks the sandbox (a prerender, a full
+build, an end-to-end run), or the step needs a runtime your image cannot start
+(a JS Worker runtime such as workerd, a browser), a green local build there says
+nothing about that step. The CI-fix prompt tells the session so: it diagnoses
+from the CI log and the code, and says in the commit message that the fix is
+unverified in the sandbox (#519). To let it run the step, install the runtime's
+system dependencies in this Dockerfile, check the step starts with the marker
+unset, as `docker run` does above for a tool, and say in your prompt body how to
+run it.
+
 ## 4. Add a cache, if your toolchain has one
 
 A persistent volume saves re-downloading dependencies in every container:
