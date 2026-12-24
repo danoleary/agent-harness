@@ -1346,7 +1346,9 @@ The image is split into a **base** (the harness↔sandbox contract) and a
 Carries only what the harness↔sandbox contract requires, and nothing project-
 specific:
 
-- The `claude` CLI (pinned), `git`, `bash`, `gosu`, `ca-certificates`.
+- The `claude` CLI (pinned), `git`, `bash`, `gosu`, `ca-certificates`, and
+  `ripgrep`. The CLI's Bash tool offers `rg` only as a shell function, so
+  without the package a script or `xargs` the session runs finds no `rg` (#493).
 - The **uid-re-exec entrypoint**: it stats the bind-mounted checkout and drops
   from root to the checkout owner's uid via `gosu` before exec'ing `claude`
   (`--dangerously-skip-permissions` refuses to run as root). It sets the git

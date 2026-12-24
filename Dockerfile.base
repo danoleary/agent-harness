@@ -30,13 +30,16 @@ ENV DEBIAN_FRONTEND=noninteractive
 # git: the harness's whole ground truth is git state the session produces.
 # gosu: the entrypoint's privilege drop (see below).
 # bash/jq/less/curl/ca-certificates: the session's own shell surface.
+# ripgrep: the CLI's Bash tool offers `rg` only as a shell function around its
+# bundled copy, so a script or xargs the session runs found no `rg` on PATH
+# (#493). The package puts a real one there for every process.
 #
 # `gh` is deliberately ABSENT. The container never pushes and never talks to
 # GitHub — the harness owns all remote I/O host-side (ADR-0002) — so GH_TOKEN
 # never enters the image and there is nothing here for it to authenticate.
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends \
-		ca-certificates curl gnupg git bash less jq gosu \
+		ca-certificates curl gnupg git bash less jq gosu ripgrep \
 	&& rm -rf /var/lib/apt/lists/*
 
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}"
