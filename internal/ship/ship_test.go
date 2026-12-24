@@ -606,6 +606,27 @@ func TestRecoverFallsThroughWhenShippingFails(t *testing.T) {
 	}
 }
 
+// #536: the replay re-picks every commit, so the tip it leaves is never the one
+// the review's Gates covered. A push that then fails sends nothing to origin, and
+// the recovery puts the branch back on that covered tip, so the record over it
+// still stands for the next run: a ship-pending tip lands without a session.
+func TestRecoverLeavesTheCoveredTipWhenThePushFails(t *testing.T) {
+	s, log := recoverable(t), &sink{}
+	gate := cleared(t, s)
+	s.repo.Merge("other.txt", "unrelated\n", "a sibling merged")
+	s.h.ForcePushErr = errors.New("git push: Failed to connect to github.com port 443: Couldn't connect to server")
+
+	if got := ship.Recover(s.h, log, "PROJ-1", gate); !got.Attempted || got.Shipped {
+		t.Fatalf("Recover() = %+v, want attempted but not shipped", got)
+	}
+	if head, _ := s.wt.HeadSHA(); head != gate.Head || !s.wt.Clean() {
+		t.Errorf("HEAD = %s, want the branch clean on the tip the Gates covered, %s; events = %v", head, gate.Head, log.events)
+	}
+	if s.repo.OnOrigin("feat/proj-1") != "" {
+		t.Error("nothing may reach origin after a failed push")
+	}
+}
+
 // A fetch failure is a warning, not a stop: origin/main may be a few minutes
 // stale, which only risks a noisier rebase — the committed fix still ships.
 func TestRecoverShipsThroughAFailedFetch(t *testing.T) {

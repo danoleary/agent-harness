@@ -49,7 +49,16 @@ session and runs no Gate: it lands the branch.**
    conflict still gets the resolution session and its re-gate, which is why the
    worktree is provisioned. The landing's verdict maps as it always has, and a
    landing the network stops again is recorded as ship pending again.
-5. **No new push retry.** git's remote calls already retry with exponential
+5. **A failed landing leaves the covered tip.** The landing's replay re-picks
+   every commit with the clock's committer date, so it rewrites the tip even
+   onto an unchanged base whenever a second has passed. The daemon's
+   committed-fix recovery, which follows the no-PR run with the same landing,
+   puts the branch back on the tip the Gates covered when its push fails:
+   nothing reached origin, and the record over that tip has to keep matching
+   HEAD. Before #536 a recovery that met the same outage left the branch on the
+   rewritten tip, and the next run took the whole pipeline. The review's own
+   landing needs no such step: it records ship pending over the tip it leaves.
+6. **No new push retry.** git's remote calls already retry with exponential
    backoff inside a bounded budget (`internal/git`, BEH-403). A failure that
    outlasts it is left to the next run, which now costs a landing, not a
    pipeline.

@@ -361,6 +361,12 @@ func (w Worktree) HeadSHA() (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ResetTo moves the worktree's branch back to tip, a commit it already carried,
+// discarding nothing but a replay of it (#536).
+func (w Worktree) ResetTo(tip string) error {
+	return w.run("git", "-C", w.path, "reset", "-q", "--hard", tip)
+}
+
 // HeadTree returns the tree the worktree's HEAD commit records: two commits with
 // the same tree carry byte-identical content, whatever their SHAs. Read host-side
 // via the real-path mount.
