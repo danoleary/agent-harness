@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	gitpkg "github.com/danoleary/agent-harness/internal/git"
 	"github.com/danoleary/agent-harness/internal/prompt"
 	"github.com/danoleary/agent-harness/internal/ship"
 )
@@ -22,6 +23,9 @@ type reviewRecord struct {
 	// Gate is the host Gate re-run over Head. A record written before #230 has none,
 	// which reads back as no gate run rather than as a green one.
 	Gate *gateRecord `json:"gate,omitempty"`
+	// ShipPending marks a Head the review cleared whose push or PR never reached
+	// the remote (#490, ADR-0083).
+	ShipPending bool `json:"ship_pending,omitempty"`
 }
 
 type gateRecord struct {
@@ -70,7 +74,7 @@ func LastPushGate(logDir string) *ship.PushGate {
 	if !ok {
 		return nil
 	}
-	g := &ship.PushGate{Head: r.Head, Disposition: r.Disposition, Blocked: r.Blocked}
+	g := &ship.PushGate{Head: r.Head, Disposition: r.Disposition, Blocked: r.Blocked, ShipPending: r.ShipPending}
 	if r.Gate != nil {
 		g.GateRan, g.GateExit, g.FailedGate = true, r.Gate.Exit, r.Gate.Failed
 	}
@@ -82,7 +86,7 @@ func LastPushGate(logDir string) *ship.PushGate {
 // same HEAD: the commit it judged is unchanged, so a clear one is still worth
 // handing a re-review (#44) and a blocked one still stops the recovery (#230).
 func recordPushGate(logDir string, g ship.PushGate) error {
-	r := reviewRecord{Head: g.Head, Disposition: g.Disposition, Blocked: g.Blocked}
+	r := reviewRecord{Head: g.Head, Disposition: g.Disposition, Blocked: g.Blocked, ShipPending: g.ShipPending}
 	if g.GateRan {
 		r.Gate = &gateRecord{Exit: g.GateExit, Failed: g.FailedGate}
 	}
@@ -94,4 +98,29 @@ func recordPushGate(logDir string, g ship.PushGate) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(logDir, priorReviewFile), raw, 0o644)
+}
+
+// pendingShip returns the review's push decision when the branch only waits on
+// its landing (#490, ADR-0083), ok=false unless all of these hold, read from git
+// rather than the record alone (ADR-0016):
+//
+//   - the review cleared the tip it recorded over green host Gates with no blocked
+//     verdict, and its push or `gh pr create` then never reached the remote;
+//   - the worktree exists, is clean, its branch is ahead of origin/main, and its
+//     HEAD is still exactly that tip.
+//
+// Any commit since, a rewritten branch or a refused landing reads as not pending,
+// and the run takes the whole pipeline.
+func pendingShip(wt gitpkg.Worktree, logDir string) (*ship.PushGate, bool) {
+	g := LastPushGate(logDir)
+	if g == nil || !g.ShipPending || !g.GateRan || g.GateExit != 0 || g.Blocked {
+		return nil, false
+	}
+	if !wt.Exists() || !wt.Clean() || wt.CommitsAhead() == 0 {
+		return nil, false
+	}
+	if head, err := wt.HeadSHA(); err != nil || head != g.Head {
+		return nil, false
+	}
+	return g, true
 }

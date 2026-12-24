@@ -90,3 +90,4 @@ catches a duplicate there.
 - [ADR-0080](0080-the-session-cap-is-not-charged-for-api-retry-backoff.md): The session cap is not charged for api_retry backoff
 - [ADR-0081](0081-a-follow-up-already-filed-for-the-ticket-is-not-filed-again.md): A follow-up already filed for the ticket is not filed again
 - [ADR-0082](0082-a-changed-scope-gate-is-gated-on-the-base-over-what-main-changed-since-the-last-green-base.md): A changed-scope gate is gated on the base over what main changed since the last green base
+- [ADR-0083](0083-a-cleared-branch-the-network-kept-from-origin-only-lands-on-the-next-run.md): A cleared branch the network kept from origin only lands on the next run
