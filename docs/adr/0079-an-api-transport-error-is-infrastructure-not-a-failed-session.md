@@ -49,6 +49,16 @@ whole implementation session, which found nothing to do.
    `retrospective ⏸ deferred` and returns OK, launching no session. A tracker that
    answered with an error is still a hard error. The transcripts stay in the
    ticket's log dir, and the next run's retrospective mines them.
+5. **A review that never reached the tracker (#495).** The GitHub transport
+   retries a GET that never got an answer (a timeout, any failed dial such as
+   `connect: no route to host`, a reset, refused or broken connection, a DNS
+   failure) four times in all, backing off 4 s, 8 s and 16 s, so a dropped
+   connection gets about half a minute to come back. When review's hard error
+   is still one of that class (`stages.Unreachable`), the pipeline ends the
+   slice without a retrospective: its first step is the same tracker read, and
+   there is no review transcript yet for it to mine. The next run starts at
+   review over the handoff, and its retrospective mines both runs'
+   transcripts.
 
 ## Alternatives considered
 

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/danoleary/agent-harness/internal/depcheck"
 	"github.com/danoleary/agent-harness/internal/github"
 	"github.com/danoleary/agent-harness/internal/sentry"
 	"github.com/danoleary/agent-harness/internal/ticket"
@@ -218,8 +219,13 @@ type Context struct {
 	// conflict. None means the only sign of a conflict is GitHub's mergeability,
 	// which ignores the merge drivers .gitattributes sets (#403).
 	Conflicted []string
+	// PostCreate is the Consumer's post_create, which the harness re-runs over a
+	// resolution that touches a lockfile (#514). RebaseFix names it to a session
+	// whose conflict holds one.
+	PostCreate string
 	// Gates are the Consumer's host-side gates, in order. RebaseFix names them so
-	// the session can find the formatter whose check one of them runs (#473).
+	// the session can find the formatter whose check one of them runs (#473);
+	// Implement and Review hand on each one's list command (#496).
 	Gates []Gate
 
 	// Alerts are the open Dependabot alerts on one package that a SecurityFix
@@ -228,7 +234,9 @@ type Context struct {
 }
 
 // Gate is one of the Consumer's named host-side gates, as a prompt names it.
-type Gate struct{ Name, Command string }
+// ListCommand, when set, prints the test files Command will select from the
+// diff; the Implement and Review envelopes hand it to the session (#496).
+type Gate struct{ Name, Command, ListCommand string }
 
 // branch is the branch the session's worktree is on: the override, else the
 // canonical `<BranchPrefix>/<Slug>`.
@@ -539,6 +547,7 @@ func implement(c Context) string {
 		priorResolvedSection(c.PriorResolved),
 		openQuestionsSection(c.Ticket.OpenQuestions()),
 		adrNumberSection(c.Ticket.ADRFiles()),
+		gateSelectionSection(c.Gates),
 		"---",
 		tddFooter(c.Ticket.Identifier, c.Tracker, c.BranchPrefix, c.Slug),
 	)
@@ -1050,6 +1059,7 @@ func review(c Context) string {
 		unhandedSection(c.Unhanded),
 		redGateSection(c.RedGate),
 		resolutionSection(c.Resolution),
+		gateSelectionSection(c.Gates),
 		"---",
 		reviewContractFooter(c.Tracker, c.branch()),
 	)
@@ -1271,6 +1281,25 @@ func withFixBody(c Context, lines []string) string {
 // they are the fast check that the hand-merged hunks compile.
 const leaveFullGateToHost = "After resolving, compile and run the tests of the packages you touched, format the resolved tree, and stop there. Do NOT run the project's full gate command: the harness runs it host-side on the resulting HEAD right after you stop and blocks the push if it is red, so running it here only pays the same gate twice."
 
+// gateSelectionSection hands an Implement or Review session the list command of
+// each gate that sets one (#496, ADR-0085). herd's unit gate runs only the tests
+// the diff reaches, which took in a test file in a sibling directory that
+// imports the changed module. The project body bans the changed-scope run in the
+// sandbox and asks for a narrow pattern per changed module, so the session never
+// ran that file, and the host gate went red after review and cost a re-launch.
+// Listing the selection is cheap, so the session runs the same files the host
+// will. Empty when no gate sets a list command.
+func gateSelectionSection(gates []Gate) string {
+	var parts []string
+	for _, g := range gates {
+		if g.ListCommand == "" {
+			continue
+		}
+		parts = append(parts, "Gate `"+g.Name+"` runs only the tests your diff reaches, and that can include a test file in another directory that imports a module you changed. `"+g.ListCommand+"` prints the test files the host's run of it will select, without running them. Before you stop, and after your last change if you make one, run it and add every file it lists to the narrow test run you make for the modules you changed, even where the project's instructions say to run only those modules' tests. The host runs the gate after you stop, and a listed file you did not run is first seen red there, after review.")
+	}
+	return strings.Join(parts, "\n\n")
+}
+
 // formatResolution makes formatting the resolved tree a step a conflict-resolution
 // session never skips (#473). A hand-merged or regex-replaced hunk rarely matches
 // the project formatter, and the touched packages' build and tests do not check
@@ -1319,6 +1348,25 @@ const overlapsProtocol = "Write each overlap you did NOT switch to `/findings/" 
 // a branch an earlier session already renumbered on top.
 const foldADRRenumber = "If origin/main already has the number of an ADR this branch adds (compare `git diff --name-only --diff-filter=A origin/main..._premerge -- docs/adr/` with `git ls-tree --name-only origin/main docs/adr/`), give it the next free number on origin/main INSIDE the commit that added it, never in a new commit on top. The ADR index merges by line union in a replay, so a renumber in a later commit lets the next replay bring the adding commit's old index line back beside the new one, with no conflict to warn you. In place of the single cherry-pick above: `git log --format=%H --diff-filter=A origin/main.._premerge -- 'docs/adr/*-<slug>.md'` names the adding commit (match the slug, not the number, which an earlier renumber may have changed); run `git cherry-pick origin/main..<adding commit>`, `git mv` the file to the new number, update its heading and its index line, `git add` them and `git commit --amend --no-edit`, then `git cherry-pick <adding commit>.._premerge` for the rest. `git cherry-pick --skip` a later commit that only renumbered that ADR (an earlier resolution's), and fix the old number in anything the later commits add in one last commit. After ANY replay, whether or not you renumbered (a branch an earlier session renumbered on top can bring an old line back with no collision today), check that every line of the ADR index names a file that exists in `docs/adr/`, and delete a stale line with a fixed-string filter, e.g. `grep -vF '(<old file>)' docs/adr/README.md > /tmp/adr-index && mv /tmp/adr-index docs/adr/README.md`, not a `sed` regex, where an unescaped `.`, `[` or `/` can keep the pattern from matching and the line stays."
 
+// lockfileSteer tells a RebaseFix session whose conflict holds a lockfile to take
+// one side of it whole rather than hand-merge it (#514), branchSide being the ref
+// that names the branch's side in its variant; "" when no conflicted path is a
+// lockfile. The session cannot reach the registry, so nothing in it can
+// regenerate or verify a lockfile; the harness installs the committed one with
+// post_create before any gate (fix.Env.Reinstall).
+func lockfileSteer(c Context, branchSide string) string {
+	locks := depcheck.Lockfiles(c.Conflicted)
+	if len(locks) == 0 {
+		return ""
+	}
+	l := locks[0]
+	verdict := "After you commit, the harness has no post_create to install it with, so CI is the first tool to read the lockfile: say so in the commit message too."
+	if c.PostCreate != "" {
+		verdict = "After you commit, the harness re-runs post_create (`" + c.PostCreate + "`) host-side over your commit, before any gate: the gates run on the dependencies the committed lockfile locks, and the harness stops the push if that install fails or rewrites the lockfile, so a lockfile that needs regenerating goes to a human with a registry rather than shipping unverified."
+	}
+	return "\n\nLOCKFILE CONFLICT — " + codeList(locks) + " is a lockfile, the one exception to the rule above. Do NOT hand-merge it: no splicing entries from both sides, no merge script, no rewriting of its keys. A package manager writes a lockfile from the manifests and the registry, and this sandbox cannot reach the registry, so nothing here can regenerate or verify one, and an offline or frozen install only leaves the dependencies half-updated. Resolve the manifests beside it (`package.json`, `go.mod` and the like) by hand as any other conflict, then take ONE side of each lockfile whole, whichever matches the resolved manifests more closely: origin/main's with `git checkout origin/main -- " + l + "`, or the branch's with `git checkout " + branchSide + " -- " + l + "`, then `git add` it. Do not run the package manager's install, and say in the commit message which side you took. " + verdict
+}
+
 // conflictTrigger is what a RebaseFix session is told brought it: genuine, when
 // the harness's replay left paths unmerged, else GitHub's mergeability alone,
 // which is not a claim that the changes overlap (#403).
@@ -1364,7 +1412,7 @@ func rebaseFix(c Context) string {
 		"",
 		"If any step aborts with `untracked working tree files would be overwritten` pointing at `.worktree-ready`, that is NOT a content conflict — it is the gitignored readiness sentinel new-worktree.sh drops in every worktree. Remove it with `rm -f .worktree-ready` and re-run the step.",
 		"",
-		"Resolve conflicts to preserve the intent of BOTH sides: keep this ticket's change AND the incoming change from main. Do NOT blindly take one side (`--ours`/`--theirs`) — read both hunks and merge them so neither feature is lost. When in doubt, the ticket's intent is below.",
+		"Resolve conflicts to preserve the intent of BOTH sides: keep this ticket's change AND the incoming change from main. Do NOT blindly take one side (`--ours`/`--theirs`) — read both hunks and merge them so neither feature is lost. When in doubt, the ticket's intent is below." + lockfileSteer(c, "_premerge"),
 		"",
 		"Do NOT run `git cherry-pick --abort` (or `git rebase --abort`) or otherwise give up — aborting would strand the branch on its stale base, which is exactly the dead-end this session exists to fix. If a hunk is genuinely impossible to reconcile, make your best-effort merge and leave a clear note in the commit; the harness re-runs the full gate host-side and watches CI, so a mistake surfaces there rather than silently shipping.",
 		"",
@@ -1415,7 +1463,7 @@ func mergeFix(c Context) string {
 		"  2. For each conflict: resolve it by hand and `git add` the resolved files.",
 		"  3. `git commit --no-edit` to record the merge. `git status` must be clean when you stop.",
 		"",
-		"Resolve conflicts to preserve the intent of BOTH sides: keep this PR's change AND the incoming change from main. Do NOT blindly take one side (`--ours`/`--theirs`) — read both hunks and merge them so neither feature is lost. When in doubt, the PR's intent is below.",
+		"Resolve conflicts to preserve the intent of BOTH sides: keep this PR's change AND the incoming change from main. Do NOT blindly take one side (`--ours`/`--theirs`) — read both hunks and merge them so neither feature is lost. When in doubt, the PR's intent is below." + lockfileSteer(c, "HEAD"),
 		"",
 		"Do NOT run `git merge --abort` or otherwise give up — aborting leaves the PR conflicting, which is exactly the dead-end this session exists to fix. If a hunk is genuinely impossible to reconcile, make your best-effort merge and say so in the merge commit message; the harness re-runs the full gate host-side and watches CI, so a mistake surfaces there rather than silently shipping.",
 		"",

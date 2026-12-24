@@ -184,7 +184,7 @@ func postCreateRun(cfg config.Config, worktreePath string) hostio.ShellRun {
 // ticket session it starts in the worktree (#245), so the envelope names the
 // worktree by its absolute path.
 func implementationRun(cfg config.Config, s Subject, resume prompt.Resume) hostio.AgentRun {
-	pctx := prompt.Context{Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Implement, Resume: resume, Sentry: s.Sentry, GreenBase: s.GreenBase, Landed: s.Landed, PriorResolved: s.PriorResolved, FiledFollowUps: s.FiledFollowUps}
+	pctx := prompt.Context{Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Implement, Resume: resume, Sentry: s.Sentry, GreenBase: s.GreenBase, Landed: s.Landed, PriorResolved: s.PriorResolved, FiledFollowUps: s.FiledFollowUps, Gates: promptGates(cfg)}
 	return hostio.AgentRun{
 		Label:       implementationSession,
 		Role:        sandbox.RoleImplementation,
@@ -208,7 +208,7 @@ func prepRun(cfg config.Config, worktreePath string) hostio.ShellRun {
 func reviewRun(cfg config.Config, s Subject, prior *prompt.PriorReview, redGate *prompt.RedGate) hostio.AgentRun {
 	pctx := prompt.Context{
 		Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Branch: s.Branch, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Review,
-		PriorReview: prior, RedGate: redGate, Base: s.Base, Sentry: s.Sentry, Unhanded: s.Unhanded,
+		PriorReview: prior, RedGate: redGate, Base: s.Base, Sentry: s.Sentry, Unhanded: s.Unhanded, Gates: promptGates(cfg),
 	}
 	return hostio.AgentRun{
 		Label:    reviewSession,
@@ -230,11 +230,21 @@ func resolutionReviewRun(cfg config.Config, s Subject, base string, r *prompt.Re
 	run.Label = reviewSession + "-resolution"
 	pctx := prompt.Context{
 		Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Branch: s.Branch, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Review,
-		Base: s.Base, Resolution: r, Sentry: s.Sentry,
+		Base: s.Base, Resolution: r, Sentry: s.Sentry, Gates: promptGates(cfg),
 	}
 	run.Prompt = prompt.For(prompt.Review, pctx)
 	run.Warnings = prompt.BodyWarnings(pctx)
 	return run
+}
+
+// promptGates is the Consumer's gates as a session prompt names them; the
+// Implement and Review envelopes hand on each one's list command (#496).
+func promptGates(cfg config.Config) []prompt.Gate {
+	gates := make([]prompt.Gate, len(cfg.Gates))
+	for i, g := range cfg.Gates {
+		gates[i] = prompt.Gate{Name: g.Name, Command: g.Command, ListCommand: g.ListCommand}
+	}
+	return gates
 }
 
 // retrospectiveRun is the retrospective session, handed the finding classes a

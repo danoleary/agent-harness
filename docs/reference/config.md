@@ -29,7 +29,7 @@ picks it up. `agent-harness doctor` checks the working-tree copy.
 | `image` | string | — | The sandbox image ref. With `dockerfile`, the tag the harness builds; alone, a prebuilt, base-compatible ref it pulls on a miss. `HARNESS_IMAGE` overrides it. |
 | `dockerfile` | path, relative to the checkout | — | A Dockerfile `FROM` the sandbox base. The harness builds it on a local image miss and rebuilds it when the file changes. Set `image`, `dockerfile`, or both; setting neither is an error. |
 | `branch_prefix` | string | `"feat"` | The harness keys verify, push and PR off `<branch_prefix>/<slug>`. |
-| `post_create` | shell command | none | Runs in a secret-free container in each fresh or resumed worktree (cwd = the worktree, `$PROJECT_PATH` = the main checkout). Must be idempotent. A failure is a warning, except exit 126 or 127, which stops the run as an environment failure. |
+| `post_create` | shell command | none | Runs in a secret-free container in each fresh or resumed worktree (cwd = the worktree, `$PROJECT_PATH` = the main checkout). Must be idempotent. A failure is a warning, except exit 126 or 127, which stops the run as an environment failure. It runs again, labelled `prep-resolution`, before the gates over a conflict resolution that left a lockfile unmerged or changed one; there a failure, or a rewrite of the tree, pushes nothing (#514, ADR-0086), so make it lockfile-frozen. |
 | `handoff_strip_paths` | list of worktree-relative paths | none | Deleted when the implementation stage hands the worktree over: regenerable build output the linux-arm64 sandbox built (`obj`, `bin`, `web/node_modules`). An absolute or `../` path is refused at handoff. |
 | `docs_only_excluded_roots` | list of directory prefixes | none (short-circuit off) | Directories whose files can feed a gate or a CI job. A diff that is only prose outside them skips the host gate re-run and the CI poll. Keep it a superset of every root your CI's `on.pull_request.paths` triggers on. |
 | `source_roots` | list of checkout-relative dirs | none (advisory off) | Where the dispatch advisory greps for code symbols a ticket cites. When none exist, it warns the work may have merged under a sibling ticket. |
@@ -48,6 +48,7 @@ host-side, in the sandbox image, before the harness pushes and opens the PR.
 | `skip_when_only` | list of repo-relative glob paths | no |
 | `cache_isolate` | list of worktree-relative directories | no |
 | `base_command` | shell command, run as `bash -c` | no |
+| `list_command` | shell command, run by the session in the sandbox | no |
 
 ```toml
 [[gates]]
@@ -120,6 +121,23 @@ landed since then. A diff-scoped gate with no `base_command`, or on the first
 base the harness gates, is logged `skipped: vacuous on base` and is not counted
 as passed. A gate that passes there but reports it ran zero tests is logged as
 vacuous too (ADR-0082). Every other run of the gate uses `command`.
+
+`list_command` is for a gate that selects its tests from the diff, as
+`base_command` is. It prints the test files `command` will select, without
+running them, and it must be cheap. The harness does not run it. The
+implementation and review prompts name it, and tell the session to run it before
+it stops and to add every file it lists to the narrow test run it makes for the
+modules it changed. That holds even where the project body says to run only
+those modules' tests. Without it, a test in another directory that imports a
+changed module is first run by the host gate after review, and a red there costs
+a review re-launch (#496, ADR-0085):
+
+```toml
+[[gates]]
+name = "unit"
+command = "pnpm test:unit:changed"
+list_command = "pnpm test:unit:changed --list"
+```
 
 A red gate whose log shows an environment failure (the test browser closing, a
 test timeout, a Vite re-optimise and reload, a memory kill, a download failure)

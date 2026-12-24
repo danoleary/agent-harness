@@ -174,3 +174,31 @@ command = "make build"
 		t.Errorf("gates[1].base_command = %q, want none", got)
 	}
 }
+
+// #496: a gate's list_command is read verbatim; a gate without the key has none.
+func TestLoadProjectReadsAGatesListCommand(t *testing.T) {
+	dir := t.TempDir()
+	writeProjectConfig(t, dir, `
+image = "x"
+[tracker]
+kind = "github"
+repo = "o/r"
+[[gates]]
+name = "unit"
+command = "pnpm test:unit:changed"
+list_command = "pnpm test:unit:changed --list"
+[[gates]]
+name = "build"
+command = "make build"
+`)
+	pc, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pc.Gates[0].ListCommand; got != "pnpm test:unit:changed --list" {
+		t.Errorf("gates[0].list_command = %q", got)
+	}
+	if got := pc.Gates[1].ListCommand; got != "" {
+		t.Errorf("gates[1].list_command = %q, want none", got)
+	}
+}

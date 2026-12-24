@@ -177,7 +177,8 @@ pipeline BEH-NNN:
   if not OK -> record failure
 
   --- retrospective (ALWAYS, even if a prior stage failed — unless implementation
-      was interrupted, held on a red base, already on main, or cap-aborted) ---
+      was interrupted, held on a red base, already on main, or cap-aborted, or
+      review failed hard on a tracker it never reached) ---
   run the retrospective stage (/retrospective over logs/BEH-NNN/, file findings)
   # its value is highest on a failed slice — that's the run worth mining for findings
 
@@ -403,6 +404,10 @@ loop:
      session or the gate, or a gate the shell could not run (#46). The envelope promises every review
      this re-launch, so a Consumer body can drop the heavy suites the host gate repeats anyway; the
      host gate stays the only push authority (ADR-0002).
+     A body that drops a diff-scoped suite leaves the session blind to what it selects, such as a
+     test in another directory that imports a changed module; a gate's `list_command` prints that
+     selection, and the implementation and review envelopes tell the session to run every file it
+     lists (#496, ADR-0085).
   if recommend-close (BEH-603): worktree clean AND `git diff origin/main` is EMPTY
                 // a zero-net-diff branch (the empty-commit BEH-365 produced) — checked before the
                 // gate/review checks, after the clean-tree gate (a dirty tree may hide uncommitted work)
@@ -573,7 +578,7 @@ loop:
   // An implementation that skipped the ticket because a commit on main names it makes the run
   // AlreadyOnMain; review and retrospective don't run, and the slice exits 0 (ADR-0056).
   // An implementation that skipped an umbrella whose every sub-issue is done makes the run
-  // ChildrenResolved, ending the slice the same way (ADR-0085).
+  // ChildrenResolved, ending the slice the same way (ADR-0087).
 
   // SPENDING-CAP ABORT is a control-flow signal, NOT a ticket failure (see invariant below).
   // Any stage aborted by an external Anthropic spending cap, with nothing shipped:
@@ -736,6 +741,10 @@ pipeline (one PR, worktree .claude/worktrees/pr-<n> on the PR's head branch):
     unmerged paths -> abort; the session below is told them
   conflict: RebaseFix session            // internal/fix, shared with review
     harness branch: replay onto origin/main;  human branch: merge origin/main in
+    a lockfile conflicted -> the session takes one side whole, not a hand-merge  // #514, ADR-0086
+  every re-gate of a resolution (session, host replay, saved): a lockfile conflicted
+    or changed since the provisioned tip -> post_create again (prep-resolution);
+    it fails or dirties the tree -> nothing pushed; a new resolution is not saved
     verify.RebaseResolution -> all gates -> push --force-with-lease | push
     pushed replay whose session reported overlaps with main -> upsert the PR      // #344, ADR-0050
       description's `## Overlap with main` section
