@@ -31,6 +31,11 @@ prompt around this skill tells you the ticket, the worktree and the branch.
    changed it, and then you can say plainly whether the bug is fixed rather than
    hedge about which binary the run used. A `dev` version or `unknown commit`
    means a from-source build; fall back to the finding's date.
+   When the ticket names a file, function, prompt block or config key that a
+   quick grep of the worktree cannot find, treat it as absent rather than
+   searching further: the finding may have described a proposed mechanism as
+   an existing one. Build the change on what does exist, and say in your
+   summary which named mechanism you could not find (#553).
 2. Read `CONTEXT.md` and use its terms (Stage, Gate, Lease, Landing,
    Disposition, …) in names, comments and commit messages.
 3. Find the module that owns the behaviour and its `_test.go`. Follow the
