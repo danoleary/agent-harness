@@ -381,6 +381,10 @@ func (r *run) resume(tip string) (out stages.Result, ok bool) {
 		r.log.Event(fmt.Sprintf("%s ✗ could not move %s to the saved resolution %s: %v — nothing pushed", who, r.it.PR.HeadBranch, short(tip), err))
 		return stages.Result{}, false
 	}
+	// The worktree was provisioned at the PR's head, not at the resolution (#514).
+	if reason := r.fixes.Reinstall(head, nil); reason != "" {
+		return stages.Result{}, false
+	}
 	if gate := r.fixes.Gates("gate"); !gate.Green() || !wt.Clean() {
 		if gate.Infra != "" && wt.Clean() {
 			r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the saved resolution is red twice with %s (exit %d): infra, not a test failure — nothing pushed; the resolution stays saved for the next run at this head (#472)", who, gate.FailedGate, gate.Infra, gate.Outcome.ExitCode))

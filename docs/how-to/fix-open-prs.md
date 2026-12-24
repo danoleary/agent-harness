@@ -100,6 +100,15 @@ not fail the re-gate on formatting alone (#473). If your format check runs insid
 a wrapper such as `make check`, give the project a `fmt` or `format` target or
 script the session can find.
 
+A conflict in a lockfile (`pnpm-lock.yaml`, `go.sum`, …) is not hand-merged. The
+session cannot reach the package registry, so it resolves the manifests and takes
+one side of the lockfile whole. Before any Gate, the loop runs `post_create` again
+over every resolution that left a lockfile unmerged or changed one, so the Gates
+run on the dependencies the committed lockfile locks. If that install fails, as a
+frozen install does on a lockfile its manifests do not match, or rewrites the
+lockfile, nothing is pushed: regenerate the lockfile with a registry and push it
+yourself (#514, ADR-0086).
+
 ## What it does to red CI
 
 The loop re-runs the failed checks once, to rule out a flake. If they are still

@@ -730,6 +730,10 @@ pipeline (one PR, worktree .claude/worktrees/pr-<n> on the PR's head branch):
     unmerged paths -> abort; the session below is told them
   conflict: RebaseFix session            // internal/fix, shared with review
     harness branch: replay onto origin/main;  human branch: merge origin/main in
+    a lockfile conflicted -> the session takes one side whole, not a hand-merge  // #514, ADR-0086
+  every re-gate of a resolution (session, host replay, saved): a lockfile conflicted
+    or changed since the provisioned tip -> post_create again (prep-resolution);
+    it fails or dirties the tree -> nothing pushed; a new resolution is not saved
     verify.RebaseResolution -> all gates -> push --force-with-lease | push
     pushed replay whose session reported overlaps with main -> upsert the PR      // #344, ADR-0050
       description's `## Overlap with main` section
