@@ -575,12 +575,16 @@ func (w Worktree) rebase(nameConflicts bool) RebaseReport {
 	// portability: `--empty=<action>` for cherry-pick only landed in git 2.45 (May
 	// 2024), and CI runners (and older host checkouts) still ship git 2.39, where the
 	// flag is rejected with a usage error (exit 129) that fails EVERY clean replay.
-	// Both empty-commit classes are instead handled uniformly by the auto-skip loop
-	// below, which reproduces an ideal `git rebase`'s auto-drop without the flag.
+	// A commit that BECOMES empty is instead handled by the auto-skip loop below,
+	// which reproduces an ideal `git rebase`'s auto-drop without the flag.
+	//
+	// `--allow-empty` (in every git) keeps a commit that was INITIALLY empty: a
+	// handoff commit, empty by design, whose message is what the review and the PR
+	// read. Skipping it lost the handoff that described the change (#512, ADR-0088).
 	//
 	// What git prints is kept: it is the only record of why a replay stopped (#164).
 	args := append([]string{"-C", w.path}, identityArgs()...)
-	args = append(args, "cherry-pick", "origin/main.."+rebaseBackupRef)
+	args = append(args, "cherry-pick", "--allow-empty", "origin/main.."+rebaseBackupRef)
 	out, err := w.combined("git", args...)
 	if err == nil {
 		return RebaseReport{Result: RebaseClean}
@@ -596,17 +600,16 @@ func (w Worktree) rebase(nameConflicts bool) RebaseReport {
 		return r
 	}
 
-	// The cherry-pick halted. A bare cherry-pick halts on BOTH empty-commit classes
-	// with "the previous cherry-pick is now empty" (exit 1): a commit that BECOMES
-	// empty on replay because its diff is already in origin/main (a sibling PR merged
-	// the same change, or a hotfix was cherry-picked to main — the BEH-622 case), AND
-	// a commit that was INITIALLY empty — an `--allow-empty` handoff commit with a zero
-	// net diff (the BEH-678 d0177234b case). Neither is a content conflict: dropping
-	// either is a no-op, so escalating to a sandboxed conflict-resolution session
-	// (BEH-581) would waste a whole session on an empty commit. Auto-skip both inline
-	// instead, matching an ideal `git rebase`'s auto-drop. Loop because a multi-commit
-	// replay can halt on several empty commits in turn; each `--skip` consumes one, so
-	// it always makes progress and terminates.
+	// The cherry-pick halted. With `--allow-empty` it halts on an empty commit only
+	// when the commit BECOMES empty on replay because its diff is already in
+	// origin/main (a sibling PR merged the same change, or a hotfix was cherry-picked
+	// to main — the BEH-622 case), with "the previous cherry-pick is now empty" (exit
+	// 1). That is not a content conflict: dropping it is a no-op, so escalating to a
+	// sandboxed conflict-resolution session (BEH-581) would waste a whole session on an
+	// empty commit. Auto-skip it inline instead, matching an ideal `git rebase`'s
+	// auto-drop. Loop because a multi-commit replay can halt on several empty commits
+	// in turn; each `--skip` consumes one, so it always makes progress and terminates.
+	// An initially-empty handoff commit never reaches here: it is kept (#512).
 	//
 	// What halted is read from the index. Unmerged entries are a content conflict. A
 	// clean index that matches HEAD is an empty commit. A clean index that does NOT
