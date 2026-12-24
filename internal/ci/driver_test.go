@@ -382,3 +382,126 @@ func TestInterpretChecksOutputFlagsAMissingBinaryThroughProc(t *testing.T) {
 		t.Fatalf("err = %v, want errGhMissing", err)
 	}
 }
+
+// incidentRunLog replays #516's run: two red jobs in one Actions run, a build job
+// whose typecheck error is a few lines long and a unit-test job that prints about
+// 430 KB. gh prefixes every `--log-failed` line "<job>\t<step>\t".
+func incidentRunLog() string {
+	var b strings.Builder
+	b.WriteString("build\tRun pnpm build\t2026-11-02T10:00:00Z > tsc -p .\n")
+	b.WriteString("build\tRun pnpm build\t2026-11-02T10:00:01Z src/app.ts(12,5): error TS2345: Argument of type 'string' is not assignable to parameter of type 'number'.\n")
+	b.WriteString("build\tRun pnpm build\t2026-11-02T10:00:01Z ELIFECYCLE  Command failed with exit code 2.\n")
+	b.WriteString("build\tRun pnpm build\t2026-11-02T10:00:01Z ##[error]Process completed with exit code 2.\n")
+	for i := 0; b.Len() < 430_000; i++ {
+		fmt.Fprintf(&b, "unit\tRun pnpm test\t2026-11-02T10:01:00Z ✓ src/case%05d.test.ts (3 tests) 12ms\n", i)
+	}
+	b.WriteString("unit\tRun pnpm test\t2026-11-02T10:02:00Z FAIL src/cart.test.ts > totals the cart\n")
+	b.WriteString("unit\tRun pnpm test\t2026-11-02T10:02:00Z ##[error]Process completed with exit code 1.\n")
+	return b.String()
+}
+
+// #516: one cut over the combined log kept only the unit job's tail, so the build
+// job's error never reached the fix session. Each failed job keeps its own tail,
+// and the payload opens by naming every failed job and what was cut from it.
+func TestFetchFailedLogsKeepsEveryFailedJobsTail(t *testing.T) {
+	d := &GhDriver{
+		logTailBytes: defaultLogTailBytes,
+		fetchRunLog:  func(string) ([]byte, error) { return []byte(incidentRunLog()), nil },
+	}
+	logs, available := d.fetchFailedLogs([]string{"100"})
+	if !available {
+		t.Fatal("fetchFailedLogs reported the log as unavailable despite a successful fetch")
+	}
+	for _, want := range []string{"error TS2345", "ELIFECYCLE", "FAIL src/cart.test.ts"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs dropped %q", want)
+		}
+	}
+	if len(logs) > defaultLogTailBytes+2000 {
+		t.Errorf("logs are %d bytes, want about the %d-byte budget", len(logs), defaultLogTailBytes)
+	}
+	head, _, _ := strings.Cut(logs, RunHeaderMarker)
+	if !strings.Contains(head, "build") || !strings.Contains(head, "unit") {
+		t.Fatalf("payload does not open by naming both failed jobs: %.400q", head)
+	}
+	var buildLine, unitLine string
+	for _, l := range strings.Split(head, "\n") {
+		switch {
+		case strings.Contains(l, "build"):
+			buildLine = l
+		case strings.Contains(l, "unit"):
+			unitLine = l
+		}
+	}
+	if strings.Contains(buildLine, "cut") {
+		t.Errorf("build job's whole log was kept, but its line says it was cut: %q", buildLine)
+	}
+	if !strings.Contains(unitLine, "cut") || !strings.Contains(unitLine, "of 4") {
+		t.Errorf("unit job's line does not say it was cut and from how many bytes: %q", unitLine)
+	}
+}
+
+// A run's log with no job prefix (an older gh, or a fetch error's partial text)
+// is still kept, under its run, within the budget.
+func TestFetchFailedLogsKeepsUnprefixedLogTail(t *testing.T) {
+	d := &GhDriver{
+		logTailBytes: 64,
+		fetchRunLog: func(string) ([]byte, error) {
+			return []byte(strings.Repeat("noise\n", 100) + "THE ACTUAL ERROR\n"), nil
+		},
+	}
+	logs, _ := d.fetchFailedLogs([]string{"7"})
+	if !strings.Contains(logs, "THE ACTUAL ERROR") || !strings.Contains(logs, TruncationWord) {
+		t.Fatalf("unprefixed log lost its tail or its truncation marker: %q", logs)
+	}
+}
+
+// Two noisy jobs share the budget, so the payload stays about one budget long
+// while each keeps the tail that holds its failure.
+func TestFetchFailedLogsSharesBudgetBetweenNoisyJobs(t *testing.T) {
+	var b strings.Builder
+	for _, job := range []string{"unit", "e2e"} {
+		for start := b.Len(); b.Len()-start < 100_000; {
+			fmt.Fprintf(&b, "%s\tRun tests\t2026-11-02T10:01:00Z ok\n", job)
+		}
+		fmt.Fprintf(&b, "%s\tRun tests\t2026-11-02T10:02:00Z FAIL in %s\n", job, job)
+	}
+	d := &GhDriver{
+		logTailBytes: defaultLogTailBytes,
+		fetchRunLog:  func(string) ([]byte, error) { return []byte(b.String()), nil },
+	}
+	logs, _ := d.fetchFailedLogs([]string{"100"})
+	for _, want := range []string{"FAIL in unit", "FAIL in e2e"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs dropped %q", want)
+		}
+	}
+	if len(logs) > defaultLogTailBytes+1000 {
+		t.Errorf("logs are %d bytes, want the two jobs to share the %d-byte budget", len(logs), defaultLogTailBytes)
+	}
+}
+
+// A cut job's section holds exactly the tail its header and the job list count:
+// a tail that already opens on a whole line is not trimmed by a further line.
+func TestFetchFailedLogsCutJobKeepsTheBytesItReports(t *testing.T) {
+	log := strings.Repeat("unit\tRun tests\tok\n", 50) + "unit\tRun tests\tFAIL here\n"
+	d := &GhDriver{
+		logTailBytes: 200,
+		fetchRunLog:  func(string) ([]byte, error) { return []byte(log), nil },
+	}
+	logs, _ := d.fetchFailedLogs([]string{"1"})
+	var kept, total int
+	_, section, _ := strings.Cut(logs, "----- unit: ")
+	if _, err := fmt.Sscanf(section, "last %d of %d bytes", &kept, &total); err != nil {
+		t.Fatalf("no cut header for the unit job: %v\n%s", err, logs)
+	}
+	if want := log[len(log)-kept:]; !strings.Contains(logs, fmt.Sprintf("%d earlier bytes %s …]\n%s", total-kept, TruncationWord, want)) {
+		t.Fatalf("section does not hold the last %d of %d bytes it reports:\n%s", kept, total, logs)
+	}
+}
+
+func TestTailAtLineKeepsALineStartingAtTheCut(t *testing.T) {
+	if got := tailAtLine("aaa\nbbb\nccc\n", 8); got != "bbb\nccc\n" {
+		t.Fatalf("tailAtLine dropped a whole line at the cut: %q", got)
+	}
+}

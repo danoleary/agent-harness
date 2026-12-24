@@ -574,7 +574,9 @@ loop:
       each fix session over that commit the check already failed twice on CI, so a sandbox
       pass is a race to fix, not a cancelled run (#397)
     while still red AND attempts < N AND within wall-clock budget:
-      fetch failed-job logs (`gh run view <id> --log-failed`, host-side)
+      fetch failed-job logs (`gh run view <id> --log-failed`, host-side); each failed
+        job keeps its own tail of the byte budget, and the log opens with a list of
+        every failed job and how much of each was cut (#516)
       run sandboxed fix session over the worktree (diagnose + fix + LOCAL commit)
         - escape hatch (BEH-561): if all gates reproduce green and the red is a
           cancelled/superseded/flaky run (no code defect), the agent commits NOTHING

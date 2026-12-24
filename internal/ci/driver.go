@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -129,7 +130,8 @@ const checksJSONFields = "name,bucket,state,link"
 
 // defaultLogTailBytes bounds the failed-job logs injected into the fix prompt.
 // CI logs can be enormous; the failure is at the tail, so the driver keeps the
-// last chunk and drops the rest with a marker.
+// last chunk of each failed job, the jobs sharing this budget, and drops the
+// rest with a marker (#516).
 const defaultLogTailBytes = 16000
 
 // Marker prefixes that fetchFailedLogs / truncateLogs emit as the *only* content
@@ -155,7 +157,8 @@ const (
 
 // FixInput is what the watch hands a fix session about the red it answers.
 type FixInput struct {
-	// Logs is the failing jobs' log, truncated to its tail.
+	// Logs is the failing jobs' log: a list of the failed jobs, then each job's
+	// own tail (#516).
 	Logs string
 	// LogAvailable says whether Logs holds a usable log or only an error marker.
 	// An unfetchable log is the strongest flake signal (BEH-558).
@@ -471,33 +474,154 @@ func (d *GhDriver) MergeState() (MergeVerdict, error) {
 }
 
 // fetchFailedLogs concatenates `gh run view <id> --log-failed` for each failing
-// run, truncated to the configured tail. gh's own error is folded into the text
-// (rather than aborting) so the agent still gets whatever logs were retrievable
-// — a partial log beats no log when diagnosing. The second return reports whether
-// any usable log was actually fetched: false when there is no backing Actions run,
-// or when every fetch errored (the log expired / the step was an infra-level kill).
-// That flag is the strongest flake signal the fix prompt has (BEH-558). The payload
-// is built from the exported marker constants (run header, no-runs sentinel,
-// folded-in fetch error) so a rename moves the producer and its test fixtures
-// together (BEH-563).
+// run. gh's own error is folded into the text (rather than aborting) so the agent
+// still gets whatever logs were retrievable — a partial log beats no log when
+// diagnosing. The second return reports whether any usable log was actually
+// fetched: false when there is no backing Actions run, or when every fetch errored
+// (the log expired / the step was an infra-level kill). That flag is the strongest
+// flake signal the fix prompt has (BEH-558). The payload is built from the
+// exported marker constants (run header, no-runs sentinel, folded-in fetch error)
+// so a rename moves the producer and its test fixtures together (BEH-563).
+//
+// Each failed job keeps its own tail of the byte budget (jobBudgets), and the
+// payload opens by listing every failed job and what was cut from it. One cut
+// over the combined log kept only the noisiest job's tail, so a unit-test job
+// crowded a build job's error out of the prompt (#516).
 func (d *GhDriver) fetchFailedLogs(runIDs []string) (string, bool) {
 	if len(runIDs) == 0 {
 		return NoRunsSentinel, false
 	}
-	var b strings.Builder
+	type runLog struct {
+		id   string
+		jobs []jobLog
+		err  error
+	}
+	var runs []runLog
+	var sizes []int
 	available := false
 	for _, id := range runIDs {
-		fmt.Fprintf(&b, RunHeaderMarker+"%s (failed steps) =====\n", id)
 		stdout, err := d.fetchRunLog(id)
-		b.Write(stdout)
-		if err != nil {
-			fmt.Fprintf(&b, "\n"+FetchErrorMarker+"%s: %v)\n", id, err)
-		} else if len(strings.TrimSpace(string(stdout))) > 0 {
+		if err == nil && len(strings.TrimSpace(string(stdout))) > 0 {
 			available = true
+		}
+		jobs := splitJobLogs(string(stdout))
+		for _, j := range jobs {
+			sizes = append(sizes, len(j.log))
+		}
+		runs = append(runs, runLog{id: id, jobs: jobs, err: err})
+	}
+	budgets := jobBudgets(sizes, d.logTailBytes)
+	for r, i := 0, 0; r < len(runs); r++ {
+		for j := range runs[r].jobs {
+			runs[r].jobs[j].tail = tailAtLine(runs[r].jobs[j].log, budgets[i])
+			i++
+		}
+	}
+
+	var b strings.Builder
+	if len(sizes) > 0 {
+		fmt.Fprintf(&b, "Failed jobs (%d), each with its own tail of the log:\n", len(sizes))
+		for _, run := range runs {
+			for _, j := range run.jobs {
+				if j.cut() {
+					fmt.Fprintf(&b, "- %s (run %s): cut, kept the last %d of %d bytes; reproduce this job locally for anything earlier\n", j.displayName(), run.id, len(j.tail), len(j.log))
+				} else {
+					fmt.Fprintf(&b, "- %s (run %s): whole failed log, %d bytes\n", j.displayName(), run.id, len(j.log))
+				}
+			}
 		}
 		b.WriteString("\n")
 	}
-	return truncateLogs(b.String(), d.logTailBytes), available
+	for _, run := range runs {
+		fmt.Fprintf(&b, RunHeaderMarker+"%s (failed steps) =====\n", run.id)
+		for _, j := range run.jobs {
+			if j.cut() {
+				fmt.Fprintf(&b, "----- %s: last %d of %d bytes -----\n", j.displayName(), len(j.tail), len(j.log))
+				b.WriteString(truncateLogs(j.log, len(j.tail)))
+			} else {
+				fmt.Fprintf(&b, "----- %s -----\n", j.displayName())
+				b.WriteString(j.log)
+			}
+		}
+		if run.err != nil {
+			fmt.Fprintf(&b, "\n"+FetchErrorMarker+"%s: %v)\n", run.id, run.err)
+		}
+		b.WriteString("\n")
+	}
+	return b.String(), available
+}
+
+// minJobLogTailBytes is the least tail a failed job keeps, however many jobs
+// share the budget, so a wide matrix still shows each job's last lines.
+const minJobLogTailBytes = 2000
+
+// jobLog is one job's lines of a run's `--log-failed` output. gh prefixes each
+// line "<job>\t<step>\t…"; name is that job, empty for a log with no prefix.
+// tail is the part of log the fix prompt keeps.
+type jobLog struct {
+	name string
+	log  string
+	tail string
+}
+
+func (j jobLog) cut() bool { return len(j.tail) < len(j.log) }
+
+func (j jobLog) displayName() string {
+	if j.name == "" {
+		return "(job not named in the log)"
+	}
+	return j.name
+}
+
+// splitJobLogs groups a `--log-failed` log's lines by job, in first-seen order.
+// A line with no tab stays with the job before it, so a wrapped line or gh's
+// unprefixed text is not mistaken for a job of its own.
+func splitJobLogs(log string) []jobLog {
+	if strings.TrimSpace(log) == "" {
+		return nil
+	}
+	var order []string
+	lines := make(map[string]*strings.Builder)
+	current := ""
+	for _, line := range strings.SplitAfter(log, "\n") {
+		if line == "" {
+			continue
+		}
+		if job, _, ok := strings.Cut(line, "\t"); ok {
+			current = job
+		}
+		if _, seen := lines[current]; !seen {
+			order = append(order, current)
+			lines[current] = &strings.Builder{}
+		}
+		lines[current].WriteString(line)
+	}
+	jobs := make([]jobLog, 0, len(order))
+	for _, name := range order {
+		jobs = append(jobs, jobLog{name: name, log: lines[name].String()})
+	}
+	return jobs
+}
+
+// jobBudgets shares total bytes between failed jobs of the given sizes, returning
+// each job's budget in the same order: a job shorter than its even share keeps
+// all of it and leaves the rest to the longer jobs, and no job gets less than
+// minJobLogTailBytes (or total, if that is smaller).
+func jobBudgets(sizes []int, total int) []int {
+	order := make([]int, len(sizes))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool { return sizes[order[a]] < sizes[order[b]] })
+	budgets := make([]int, len(sizes))
+	floor := min(minJobLogTailBytes, total)
+	left := total
+	for n, i := range order {
+		share := min(max(left/(len(order)-n), floor), sizes[i])
+		budgets[i] = share
+		left -= share
+	}
+	return budgets
 }
 
 // interpretChecksOutput turns a `gh pr checks --json` invocation into checks.
@@ -553,12 +677,29 @@ func interpretChecksOutput(stdout, stderr []byte, runErr error) ([]Check, error)
 	return nil, fmt.Errorf("gh pr checks returned no parseable JSON: %q", strings.TrimSpace(string(stdout)))
 }
 
-// truncateLogs keeps the last `limit` bytes of s (where CI failures surface),
-// prefixed with a marker noting the head was dropped. Short logs pass through
-// unchanged.
+// truncateLogs keeps at most the last `limit` bytes of s (where CI failures
+// surface), from the first line start within them, prefixed with a marker noting
+// the head was dropped. Short logs pass through unchanged.
 func truncateLogs(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return fmt.Sprintf(TruncationHeadMarker+" %d earlier bytes "+TruncationWord+" …]\n%s", len(s)-limit, s[len(s)-limit:])
+	tail := tailAtLine(s, limit)
+	return fmt.Sprintf(TruncationHeadMarker+" %d earlier bytes "+TruncationWord+" …]\n%s", len(s)-len(tail), tail)
+}
+
+// tailAtLine returns at most the last limit bytes of s, starting at the first
+// line start within them so the tail opens on a whole line, not mid-rune.
+func tailAtLine(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	tail := s[len(s)-limit:]
+	if s[len(s)-limit-1] == '\n' {
+		return tail
+	}
+	if i := strings.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) {
+		tail = tail[i+1:]
+	}
+	return tail
 }
