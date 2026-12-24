@@ -43,6 +43,9 @@ type Subject struct {
 	// FiledFollowUps are the titles of the open follow-ups already filed for the
 	// ticket, for the implementation prompt (#491).
 	FiledFollowUps []string
+	// MissingADRs are the numbers of the ADRs the ticket cites that origin/main has
+	// no file for, for the implementation and review prompts (#502).
+	MissingADRs []string
 	// Unhanded is the recovery checkpoint at the branch tip that review is told to
 	// take on as unhanded-off work (#431); nil when the tip was handed off.
 	Unhanded *prompt.Unhanded
@@ -184,7 +187,7 @@ func postCreateRun(cfg config.Config, worktreePath string) hostio.ShellRun {
 // ticket session it starts in the worktree (#245), so the envelope names the
 // worktree by its absolute path.
 func implementationRun(cfg config.Config, s Subject, resume prompt.Resume) hostio.AgentRun {
-	pctx := prompt.Context{Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Implement, Resume: resume, Sentry: s.Sentry, GreenBase: s.GreenBase, Landed: s.Landed, PriorResolved: s.PriorResolved, FiledFollowUps: s.FiledFollowUps, Gates: promptGates(cfg)}
+	pctx := prompt.Context{Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Implement, Resume: resume, Sentry: s.Sentry, GreenBase: s.GreenBase, Landed: s.Landed, PriorResolved: s.PriorResolved, FiledFollowUps: s.FiledFollowUps, MissingADRs: s.MissingADRs, Gates: promptGates(cfg)}
 	return hostio.AgentRun{
 		Label:       implementationSession,
 		Role:        sandbox.RoleImplementation,
@@ -208,7 +211,7 @@ func prepRun(cfg config.Config, worktreePath string) hostio.ShellRun {
 func reviewRun(cfg config.Config, s Subject, prior *prompt.PriorReview, redGate *prompt.RedGate) hostio.AgentRun {
 	pctx := prompt.Context{
 		Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Branch: s.Branch, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Review,
-		PriorReview: prior, RedGate: redGate, Base: s.Base, Sentry: s.Sentry, Unhanded: s.Unhanded, Gates: promptGates(cfg),
+		PriorReview: prior, RedGate: redGate, Base: s.Base, Sentry: s.Sentry, Unhanded: s.Unhanded, MissingADRs: s.MissingADRs, Gates: promptGates(cfg),
 	}
 	return hostio.AgentRun{
 		Label:    reviewSession,
@@ -230,7 +233,7 @@ func resolutionReviewRun(cfg config.Config, s Subject, base string, r *prompt.Re
 	run.Label = reviewSession + "-resolution"
 	pctx := prompt.Context{
 		Ticket: s.Ticket, Slug: s.Slug, BranchPrefix: cfg.BranchPrefix, Branch: s.Branch, Tracker: cfg.Tracker.Kind, WorktreePath: s.WorktreePath, Body: cfg.Prompts.Review,
-		Base: s.Base, Resolution: r, Sentry: s.Sentry, Gates: promptGates(cfg),
+		Base: s.Base, Resolution: r, Sentry: s.Sentry, MissingADRs: s.MissingADRs, Gates: promptGates(cfg),
 	}
 	run.Prompt = prompt.For(prompt.Review, pctx)
 	run.Warnings = prompt.BodyWarnings(pctx)

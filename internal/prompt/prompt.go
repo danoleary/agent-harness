@@ -172,6 +172,11 @@ type Context struct {
 	// empty says nothing.
 	FiledFollowUps []string
 
+	// MissingADRs are the numbers of the ADRs the ticket cites as `ADR-NNNN` that
+	// origin/main has no file for (#502). The Implement and Review envelopes name
+	// them and make the ticket's acceptance criteria the spec; empty says nothing.
+	MissingADRs []string
+
 	// Resume selects the Implement variant.
 	Resume Resume
 	// Filed lists the finding classes already filed, for a Retrospective re-run.
@@ -552,6 +557,7 @@ func implement(c Context) string {
 		openQuestionsSection(c.Ticket.OpenQuestions()),
 		adrNumberSection(c.Ticket.ADRFiles()),
 		gateSelectionSection(c.Gates),
+		missingADRSection(c.MissingADRs),
 		"---",
 		tddFooter(c.Ticket.Identifier, c.Tracker, c.BranchPrefix, c.Slug),
 	)
@@ -688,6 +694,30 @@ func adrNumberSection(files []string) string {
 		quoted[i] = "`" + f + "`"
 	}
 	return defang("The ticket names ADR files by number: " + strings.Join(quoted, ", ") + ". An ADR that already exists keeps its number. For a new ADR the number is a guess made when the ticket was drafted, and a sibling may have taken it since: give it the next free number on origin/main (see `git ls-tree origin/main docs/adr/`), whatever the ticket says, and if that differs from the ticket's, say which number shipped in your commit body. That numbering rule is per ADR-0034, which is not itself the number to use. " + originMainFetched)
+}
+
+// missingADRSection names each ADR the ticket cites that origin/main has no file
+// for (#502). The ticket told its sessions to follow sections of an ADR that was
+// only planned; both looked for the file, found none and carried on without the
+// design or a word about it, and the implementation met a wording conflict the
+// ADR had likely settled only at the end, through a guard. The sandbox has no
+// network, so the session cannot fetch it either. Empty when every cited ADR is
+// on origin/main.
+func missingADRSection(nums []string) string {
+	if len(nums) == 0 {
+		return ""
+	}
+	refs := make([]string, len(nums))
+	files := make([]string, len(nums))
+	for i, n := range nums {
+		refs[i] = "ADR-" + n
+		files[i] = "`docs/adr/" + n + "-*.md`"
+	}
+	which := ", which is not"
+	if len(nums) > 1 {
+		which = ", which are not"
+	}
+	return "The ticket cites " + strings.Join(refs, ", ") + which + " on `origin/main`: there is no " + strings.Join(files, " or ") + " there. Such an ADR is a planned one, or one on a branch that has not merged, and nothing in this sandbox can fetch it, so do not search other refs for it. If this branch already adds that ADR, it is the ticket's own work, not a gap: read it there and review it with the rest of the diff. Otherwise treat the ticket's own acceptance criteria as the only spec. Where the ticket defers a choice to that ADR, make the smallest decision you can defend, and name the missing ADR, and each choice you made in its place, in your handoff so a human checks them against it. If the ticket asks you to write that ADR, write it, numbered as the next free one on origin/main."
 }
 
 // subIssuesSection renders the inlined child sub-issue specs for an umbrella/batch
@@ -1058,6 +1088,7 @@ func review(c Context) string {
 		body(c),
 		ticketContext(c.Ticket),
 		sentrySection(c.Sentry),
+		missingADRSection(c.MissingADRs),
 		branchBaseSection(c.Base, c.WorktreePath, c.branch()),
 		priorReviewSection(c.PriorReview),
 		unhandedSection(c.Unhanded),

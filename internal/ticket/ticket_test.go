@@ -193,3 +193,40 @@ func TestADRFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestADRRefs(t *testing.T) {
+	cases := []struct {
+		name  string
+		title string
+		body  string
+		want  []string
+	}{
+		{
+			name: "each ADR number the body cites, once, in order",
+			body: "Follow ADR-0085 §Decision 2 and §Decision 3. This extends ADR-0034; see ADR-0085 again.",
+			want: []string{"0085", "0034"},
+		},
+		{
+			name:  "the title too",
+			title: "Ship the ADR-0090 lease",
+			body:  "Per ADR-0091.",
+			want:  []string{"0090", "0091"},
+		},
+		{
+			name: "a filename alone is not a citation",
+			body: "Write docs/adr/0039-<slug>.md.",
+		},
+		{
+			name: "a longer number or a word around it is not an ADR number",
+			body: "BEH-ADR-00123 and XADR-0042 and ADR-0042x.",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := Ticket{Title: c.title, Description: c.body}.ADRRefs()
+			if strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Errorf("ADRRefs() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

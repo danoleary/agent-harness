@@ -102,6 +102,23 @@ func landedAdvisory(key string, landed []prompt.Landed) string {
 	)
 }
 
+// missingADRs is the number of each ADR t cites that origin/main has no file for,
+// warned in the run log (#502). It reads the origin/main the stage last fetched.
+func missingADRs(h hostio.Host, log *runlog.Logger, t ticket.Ticket) []string {
+	missing := h.MissingADRs(t.ADRRefs())
+	if len(missing) > 0 {
+		refs := make([]string, len(missing))
+		for i, n := range missing {
+			refs[i] = "ADR-" + n
+		}
+		log.Event(fmt.Sprintf(
+			"⚠ %s cites %s, which is not on origin/main — dispatching anyway, and the session builds to the ticket's acceptance criteria",
+			t.Identifier, strings.Join(refs, ", "),
+		))
+	}
+	return missing
+}
+
 // retryableEnvCrash reports whether a failed implementation attempt crashed
 // environmentally — the in-session launch retries (125/137, oomMaxAttempts)
 // exhausted, or an idle-timeout kill struck mid-session — as opposed to running
@@ -464,6 +481,12 @@ func Implementation(h hostio.Host, cfg config.Config, log *runlog.Logger, args A
 	if landed := landedOnNamedFiles(h, t); len(landed) > 0 {
 		log.Event(landedAdvisory(t.Identifier, landed))
 		subject.Landed = landed
+		sessionRun = implementationRun(cfg, subject, resume)
+	}
+	// Advisory + prompt section (#502): a ticket that cites an ADR origin/main does
+	// not have yet still dispatches, since its acceptance criteria may carry it, but
+	// the operator is warned and the session told to build to them and name the gap.
+	if subject.MissingADRs = missingADRs(h, log, t); len(subject.MissingADRs) > 0 {
 		sessionRun = implementationRun(cfg, subject, resume)
 	}
 

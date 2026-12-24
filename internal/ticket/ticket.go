@@ -267,6 +267,26 @@ func (t Ticket) ADRFiles() []string {
 	return found
 }
 
+// adrRef matches an ADR cited by number, `ADR-0034`, capturing the number.
+var adrRef = regexp.MustCompile(`\bADR-([0-9]{4})\b`)
+
+// ADRRefs returns the number of each ADR the ticket's title or body cites as
+// `ADR-NNNN`, once, in order. An umbrella ticket often cites an ADR that is only
+// planned, or sits on an unmerged branch, and the sandbox cannot read it (#502):
+// the caller checks each against origin/main. A bare filename is ADRFiles' to
+// report, not a citation.
+func (t Ticket) ADRRefs() []string {
+	var found []string
+	seen := map[string]bool{}
+	for _, m := range adrRef.FindAllStringSubmatch(t.Title+"\n"+t.Description, -1) {
+		if !seen[m[1]] {
+			seen[m[1]] = true
+			found = append(found, m[1])
+		}
+	}
+	return found
+}
+
 // SubIssue is a child of an umbrella/batch ticket, carrying the title + body the
 // implementation prompt inlines so a sandboxed session can implement it without
 // reaching Linear (BEH-619).

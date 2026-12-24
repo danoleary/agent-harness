@@ -177,6 +177,9 @@ type Repo interface {
 	// LandedSince lists the commits on origin/main that landed after since, with
 	// the files each changed (#335).
 	LandedSince(since time.Time) []gitpkg.Landed
+	// MissingADRs names each ADR number in nums that origin/main has no
+	// `docs/adr/NNNN-*.md` for (#502).
+	MissingADRs(nums []string) []string
 	ResolvedAdvisory(key, description string) string
 }
 

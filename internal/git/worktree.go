@@ -1484,6 +1484,40 @@ func (c Checkout) LandedSince(since time.Time) []Landed {
 	return landed
 }
 
+// MissingADRs returns each ADR number in nums, in order, that origin/main has no
+// `docs/adr/NNNN-*.md` file for. It reads the origin/main the last fetch left and
+// fetches nothing itself. A ticket cited the next free number, an ADR still
+// planned, and the sessions it reached built without the design it named (#502).
+//
+// It fails OPEN: a git error, or an origin/main with no ADR under docs/adr/ (a
+// project that keeps none there), names nothing, because the caller only advises.
+func (c Checkout) MissingADRs(nums []string) []string {
+	if len(nums) == 0 {
+		return nil
+	}
+	out, err := c.output("git", "-C", c.path, "ls-tree", "--name-only", BaseRef, "docs/adr/")
+	if err != nil {
+		return nil
+	}
+	have := map[string]bool{}
+	for _, f := range strings.Split(string(out), "\n") {
+		name := strings.TrimPrefix(strings.TrimSpace(f), "docs/adr/")
+		if num, _, ok := strings.Cut(name, "-"); ok && len(num) == 4 && strings.HasSuffix(name, ".md") {
+			have[num] = true
+		}
+	}
+	if len(have) == 0 {
+		return nil
+	}
+	var missing []string
+	for _, n := range nums {
+		if !have[n] {
+			missing = append(missing, n)
+		}
+	}
+	return missing
+}
+
 // TicketHasRemoteBranch reports whether a branch referencing the ticket Key has been
 // pushed to origin — the "work is in flight" signal the stale-claim reaper (BEH-677)
 // checks alongside the linked-PR signal before releasing a claim. The harness names
