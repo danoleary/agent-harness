@@ -1922,3 +1922,46 @@ func TestFixThatPushedBeforeTheChecksPollWasRefusedShips(t *testing.T) {
 		t.Error("the refused poll is still marked as a failure")
 	}
 }
+
+// #514: a dependency PR's conflict is in pnpm-lock.yaml. The session's resolution
+// is installed again before its re-gate, and so is the saved resolution the next
+// run re-gates at the same head: the worktree was provisioned at the PR's head,
+// whose lockfile the resolution replaced.
+func TestFixReinstallsAResolvedLockfileBeforeEachRegate(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(Conflict)
+	it.PR.HeadSHA = repo.PublishFile(it.PR.HeadBranch, "pnpm-lock.yaml", "packages:\n  vitest@3.2.4: {}\n")
+	repo.Merge("pnpm-lock.yaml", "packages:\n  vitest@3.1.0: {}\n  zod@4.0.0: {}\n", "Add zod")
+	lockfileSession := func(h *hostio.Fake) {
+		h.AgentFn = func(_ int, run hostio.AgentRun) session.Outcome {
+			if run.Label == "rebasefix" {
+				wt := h.Worktree()
+				repo.Git(wt.Path(), "reset", "-q", "--hard", "origin/main")
+				repo.Commit(wt, "pnpm-lock.yaml", "packages:\n  vitest@3.2.4: {}\n  zod@4.0.0: {}\n", "Bump vitest to 3.2.4")
+			}
+			return session.Outcome{}
+		}
+	}
+	red := true
+	first := rebasingHost(t, repo, it, &red)
+	lockfileSession(first)
+
+	if res := Fix(first, pipelineCfg(), pipelineLog(t), it, prDoctor()); res.OK {
+		t.Fatalf("a red re-gate pushes nothing, got %+v", res)
+	}
+	if got := calls(first); !strings.Contains(got, "agent rebasefix|shell prep-resolution|shell gate-check|") {
+		t.Errorf("the resolved lockfile is installed between the session and the re-gate: %v", first.Calls)
+	}
+
+	red = false
+	retry := rebasingHost(t, repo, it, &red)
+	lockfileSession(retry)
+	res := Fix(retry, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if !res.OK {
+		t.Fatalf("the saved resolution, green now, ships, got %+v", res)
+	}
+	if got := calls(retry); !strings.Contains(got, "shell prep-resolution|shell gate-check|") || strings.Contains(got, "agent rebasefix") {
+		t.Errorf("the saved resolution's lockfile is installed before its re-gate, with no session: %v", retry.Calls)
+	}
+}

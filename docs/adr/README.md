@@ -93,3 +93,4 @@ catches a duplicate there.
 - [ADR-0083](0083-a-cleared-branch-the-network-kept-from-origin-only-lands-on-the-next-run.md): A cleared branch the network kept from origin only lands on the next run
 - [ADR-0084](0084-a-ci-fix-gate-killed-twice-is-inconclusive-and-ci-judges-it.md): A CI fix's gate killed twice is inconclusive, and the PR's CI judges it
 - [ADR-0085](0085-a-diff-scoped-gate-lists-its-selection-to-the-session.md): A diff-scoped gate lists its selection to the session
+- [ADR-0086](0086-a-resolution-that-touches-a-lockfile-is-installed-before-it-is-gated.md): A resolution that touches a lockfile is installed with post_create before it is gated

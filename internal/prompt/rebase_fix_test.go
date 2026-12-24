@@ -375,3 +375,47 @@ func TestRebaseFixFormatStepWithoutGatesPointsAtTheProjectsFormatter(t *testing.
 		t.Errorf("prompt must not list gates the Consumer did not configure")
 	}
 }
+
+// #514: a session with no registry hand-merged a conflicted pnpm-lock.yaml with a
+// throwaway script and committed a lockfile no tool had verified. Both variants
+// now tell a session whose conflict holds a lockfile to take one side of it whole,
+// with the ref that names that side in its variant, and that the harness installs
+// it with post_create before any gate and stops the push if it does not install.
+// A conflict with no lockfile in it is not told.
+func TestRebaseFixTellsALockfileConflictToTakeOneSideForTheHarnessToInstall(t *testing.T) {
+	for name, c := range map[string]struct {
+		merge      bool
+		branchSide string
+	}{
+		"rebase": {false, "git checkout _premerge -- web/pnpm-lock.yaml"},
+		"merge":  {true, "git checkout HEAD -- web/pnpm-lock.yaml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := Context{Ticket: sample, Slug: "pr-12", Branch: "feat/gh-7", WorktreePath: sampleWorktree, Merge: c.merge,
+				Conflicted: []string{"web/package.json", "web/pnpm-lock.yaml"}, PostCreate: "pnpm install --frozen-lockfile"}
+			got := For(RebaseFix, ctx)
+			for _, want := range []string{
+				"`web/pnpm-lock.yaml` is a lockfile",
+				"Do NOT hand-merge it",
+				"git checkout origin/main -- web/pnpm-lock.yaml",
+				c.branchSide,
+				"re-runs post_create (`pnpm install --frozen-lockfile`) host-side over your commit, before any gate",
+				"stops the push if that install fails or rewrites the lockfile",
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("a lockfile conflict must say %q", want)
+				}
+			}
+
+			ctx.PostCreate = ""
+			if got := For(RebaseFix, ctx); !strings.Contains(got, "has no post_create to install it with") {
+				t.Error("with no post_create the session must not be promised a host-side install")
+			}
+
+			ctx.Conflicted = []string{"internal/a.go"}
+			if got := For(RebaseFix, ctx); strings.Contains(got, "is a lockfile") {
+				t.Error("a conflict with no lockfile in it must not get the lockfile steer")
+			}
+		})
+	}
+}

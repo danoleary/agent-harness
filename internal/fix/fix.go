@@ -26,6 +26,7 @@ import (
 	"github.com/danoleary/agent-harness/internal/basegate"
 	"github.com/danoleary/agent-harness/internal/ci"
 	"github.com/danoleary/agent-harness/internal/config"
+	"github.com/danoleary/agent-harness/internal/depcheck"
 	gitpkg "github.com/danoleary/agent-harness/internal/git"
 	"github.com/danoleary/agent-harness/internal/hostio"
 	"github.com/danoleary/agent-harness/internal/hostlock"
@@ -110,6 +111,57 @@ func (e Env) provisionIn(path, label string) bool {
 		e.Log.Event(fmt.Sprintf("%s … warning: post_create exited %d — sessions will provision in-session if needed", e.Who, res.ExitCode))
 	}
 	return true
+}
+
+// reinstallStep labels the post_create run over a resolution that changed a
+// lockfile (#514).
+const reinstallStep = "prep-resolution"
+
+// Reinstall runs post_create again over a resolution whose conflicted paths hold
+// a lockfile, or whose commits since before, the tip the worktree was provisioned
+// at, changed one: a conflict resolution or a replay onto a moved origin/main
+// (#514). The dependencies installed at before, or left half-updated by an
+// offline install in the session, are not the ones the committed lockfile names,
+// and a gate over them checks a tree that will not ship. The conflict-resolution session cannot reach
+// the registry, so this run is also the one check a resolved lockfile gets: a
+// frozen install refuses a lockfile its manifests do not match, and one that
+// regenerates rewrites it. It returns why the branch must not be pushed, or ""
+// when nothing changed a lockfile, there is no post_create, or the install left
+// the committed tree as it was.
+func (e Env) Reinstall(before string, conflicted []string) string {
+	if e.Cfg.PostCreate == "" {
+		return ""
+	}
+	wt := e.Host.Worktree()
+	locks := depcheck.Lockfiles(conflicted)
+	if before != "" {
+		changed, err := wt.ChangedSince(before)
+		if err != nil {
+			e.Log.Event(fmt.Sprintf("%s ⚠ could not tell whether the resolution changed a lockfile (%v) — gating it on the dependencies installed before it unless git left a lockfile unmerged (#514)", e.Who, err))
+		}
+		for _, l := range depcheck.Lockfiles(changed) {
+			if !slices.Contains(locks, l) {
+				locks = append(locks, l)
+			}
+		}
+	}
+	if len(locks) == 0 {
+		return ""
+	}
+	names := strings.Join(locks, ", ")
+	e.Log.Event(fmt.Sprintf("%s · re-running post_create over the resolution, which changed %s, so the gates run on the dependencies it locks (#514)", e.Who, names))
+	res := e.Host.Shell(hostio.ShellRun{Label: reinstallStep, Command: e.Cfg.PostCreate, WorktreePath: wt.Path(), Cap: e.Cfg.ReviewTimeout})
+	if res.ExitCode != 0 {
+		reason := fmt.Sprintf("post_create exited %d over the resolved %s: the lockfile does not install as committed", res.ExitCode, names)
+		e.Log.Event(fmt.Sprintf("%s ✗ %s — nothing pushed; regenerate the lockfile with a registry and push it (#514)", e.Who, reason))
+		return reason
+	}
+	if !wt.Clean() {
+		reason := fmt.Sprintf("post_create rewrote the worktree over the resolved %s: what it installs is not the lockfile that was committed", names)
+		e.Log.Event(fmt.Sprintf("%s ✗ %s — nothing pushed; regenerate the lockfile with a registry and push it (#514)", e.Who, reason))
+		return reason
+	}
+	return ""
 }
 
 // --- gates -------------------------------------------------------------------
@@ -833,10 +885,12 @@ func (e Env) ResolveConflict(c Conflict) ConflictResult {
 	wt := e.Host.Worktree()
 	onBase := wt.IsRebasedOnto(gitpkg.BaseRef)
 	treeBefore, _ := wt.HeadTree()
+	before, _ := wt.HeadSHA()
 	e.Log.Event(fmt.Sprintf("launching conflict-resolution session (%s onto origin/main, cap %d min active)", c.Strategy, int(e.Cfg.ReviewTimeout.Minutes())))
 	pctx := e.promptContext(c.Target)
 	pctx.Merge = c.Strategy == Merge
 	pctx.Conflicted = c.Conflicted
+	pctx.PostCreate = e.Cfg.PostCreate
 	pctx.PriorResolution = c.Prior
 	for _, g := range e.Cfg.Gates {
 		pctx.Gates = append(pctx.Gates, prompt.Gate{Name: g.Name, Command: g.Command})
@@ -870,14 +924,18 @@ func (e Env) ResolveConflict(c Conflict) ConflictResult {
 		e.Log.Event(e.Who + " ✓ " + verdict.Reason)
 	}
 
-	return e.regate(c, e.readOverlaps(dropbox))
+	return e.regate(c, before, e.readOverlaps(dropbox))
 }
 
-// regate re-runs c's gates over a resolved branch. The resolution rewrote the
-// tree, so any earlier gate result is stale: push only on a green gate over a
-// still-clean worktree.
-func (e Env) regate(c Conflict, overlaps []Overlap) ConflictResult {
+// regate re-runs c's gates over a resolved branch, whose tip was before when the
+// worktree was last provisioned. The resolution rewrote the tree, so any earlier
+// gate result is stale: push only on a green gate over a still-clean worktree. A
+// resolution that changed a lockfile is installed again first ([Env.Reinstall]).
+func (e Env) regate(c Conflict, before string, overlaps []Overlap) ConflictResult {
 	wt := e.Host.Worktree()
+	if reason := e.Reinstall(before, c.Conflicted); reason != "" {
+		return ConflictResult{Reason: reason, Overlaps: overlaps}
+	}
 	gate := c.Regate()
 	if gate.Infra != "" {
 		// Both runs died of the environment: the red is neither the branch's nor,
@@ -929,13 +987,14 @@ func (e Env) ReplayOnBase(c Conflict) HostReplay {
 		return HostReplay{}
 	}
 	wt := e.Host.Worktree()
+	before, _ := wt.HeadSHA()
 	replayed, conflicted := ship.ReplayDetail(e.Host, e.Log)
 	if replayed != ship.ReplayClean {
 		return HostReplay{Conflicted: conflicted}
 	}
 	e.Log.Event(fmt.Sprintf("%s ✓ replayed %s onto origin/main host-side with no unmerged paths — the conflict was GitHub's alone, so no conflict-resolution session (#403)", e.Who, wt.Branch()))
 	e.renumberADRs()
-	return HostReplay{Replayed: true, Result: e.regate(c, nil)}
+	return HostReplay{Replayed: true, Result: e.regate(c, before, nil)}
 }
 
 // ReplaySaved replays a resolution of this conflict an earlier run saved, tip,
@@ -947,6 +1006,7 @@ func (e Env) ReplayOnBase(c Conflict) HostReplay {
 // Conflicted names the paths the saved resolution's replay stopped on.
 func (e Env) ReplaySaved(c Conflict, tip string) HostReplay {
 	wt := e.Host.Worktree()
+	before, _ := wt.HeadSHA()
 	r := wt.ReplayResolution(tip, c.Strategy == Merge)
 	if r.Result != gitpkg.RebaseClean {
 		return HostReplay{Conflicted: r.Conflicted}
@@ -955,7 +1015,7 @@ func (e Env) ReplaySaved(c Conflict, tip string) HostReplay {
 	if c.Strategy == Rebase {
 		e.renumberADRs()
 	}
-	return HostReplay{Replayed: true, Result: e.regate(c, nil)}
+	return HostReplay{Replayed: true, Result: e.regate(c, before, nil)}
 }
 
 // renumberADRs renumbers each of the branch's ADRs whose number origin/main now
