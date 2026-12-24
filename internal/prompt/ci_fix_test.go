@@ -343,3 +343,16 @@ func TestCIFixSaysToCommitBeforeALongVerificationRun(t *testing.T) {
 		}
 	}
 }
+
+// #516: the fetched log opens with every failed job, some cut to their tail. The
+// prompt tells the session to fix every job listed and to reproduce a cut one
+// whose error it cannot see.
+func TestCIFixTellsSessionToFixEveryListedJob(t *testing.T) {
+	p := For(CIFix, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: "feat", WorktreePath: sampleWorktree, CILogs: sampleCILogs, CILogAvailable: true})
+
+	for _, want := range []string{"every job CI reported as failed", "marked `cut`", "reproduce that job locally"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+}

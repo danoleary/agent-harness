@@ -1237,6 +1237,8 @@ func ciFixLogSteer(branch, ciLogs string, logAvailable bool) (logFraming, job []
 		return []string{
 				"Here are the failing CI job logs the harness fetched for you (host-side, via `gh run view --log-failed`):",
 				"",
+				ciJobListSteer,
+				"",
 				"```",
 				ciLogs,
 				"```",
@@ -1256,6 +1258,11 @@ func ciFixLogSteer(branch, ciLogs string, logAvailable bool) (logFraming, job []
 			"Early-exit rule: if that one failing gate is green locally — or you cannot even tell which gate failed because the log is gone — report `flake — no fix` and stop. Commit a fix ONLY if you actually reproduce a real, code-level failure; do not invent a fix for a phantom failure.",
 		}
 }
+
+// ciJobListSteer frames the list of failed jobs that opens the fetched log
+// (#516). Each job keeps only its own tail, so a session that trusts the excerpt
+// of one job can push a fix while another job CI ran is still red.
+const ciJobListSteer = "The log opens with a list of every job CI reported as failed. Fix every job on that list, not only the one with the most output. A job marked `cut` shows only the last part of its log: if the error that failed it is not in what you see, reproduce that job locally to find it rather than guessing."
 
 // browserTestSteer is how a CI-fix session runs a browser-backed test (#248). In
 // the incident a session re-ran a hung Storybook story under `timeout 500`, then
