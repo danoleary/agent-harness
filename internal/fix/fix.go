@@ -51,6 +51,11 @@ const (
 	gateOOMBackoffCap  = 120 * time.Second
 )
 
+// gateKilledWait is how long [Env.RegateKilled] waits before it re-runs a gate
+// killed on its run and its re-run (#504): the OOM schedule's longest beat, since
+// the 30s before the re-run was not enough.
+const gateKilledWait = gateOOMBackoffCap
+
 // Env is what every fix acts through: the run's Host, the Consumer's config, the
 // run log, and the name the narration speaks in ("review", "pr-fix").
 type Env struct {
@@ -63,6 +68,9 @@ type Env struct {
 	// left to check it before merge (#221, ADR-0049). Only the PR loop sets it; the
 	// stages and the security-alerts loop run every gate.
 	SkipWhenOnly bool
+	// delay is how long the first gate run waits before it launches: a re-gate
+	// after a kill gives the host time to reclaim memory first (#504).
+	delay time.Duration
 }
 
 // Target is the branch a fix session works on: the slug the prompt names it by,
@@ -258,6 +266,24 @@ func (e Env) GatesOver(labelPrefix string, fixed []string) GateResult {
 	return e.gates(labelPrefix, fixed)
 }
 
+// RegateKilled re-runs host-side, once, the gate res says was killed on its run
+// and its re-run (likely OOM), and the gates after it, waiting gateKilledWait
+// first for the host to free memory (#504). The gates before it passed over the
+// same tree, so they are not run again. A res whose red is not a double kill is
+// returned as it is.
+func (e Env) RegateKilled(labelPrefix string, res GateResult) GateResult {
+	if res.Green() || !res.KilledTwice() {
+		return res
+	}
+	gates := e.toRun(e.Host.Worktree(), false)
+	i := slices.IndexFunc(gates, func(g config.Gate) bool { return g.Name == res.FailedGate })
+	if i < 0 {
+		return res
+	}
+	e.delay = gateKilledWait
+	return e.gatesIn(e.Host.Worktree().Path(), gates[i:], labelPrefix, nil)
+}
+
 // gates is Gates, with the files the fix changed when there is a fix to compare
 // against (nil when there is none).
 func (e Env) gates(labelPrefix string, fixed []string) GateResult {
@@ -355,9 +381,11 @@ func (e Env) gatesIn(worktreePath string, gates []config.Gate, labelPrefix strin
 	// RunGates stops at the first red, so the last gate run is the failing one.
 	var lastLog string
 	logs, infra := map[string]string{}, map[string]string{}
+	delay := e.delay
 	res := RunGates(gates, func(g config.Gate) session.Outcome {
 		e.Log.Event(fmt.Sprintf("%s · gate %q: %s", e.Who, g.Name, g.Command))
 		run := GateRun(e.Cfg, worktreePath, labelPrefix, g)
+		run.Delay, delay = delay, 0
 		run.Retry = hostio.Retry{
 			MaxAttempts: gateOOMMaxAttempts,
 			Backoff:     session.ExponentialBackoff(gateOOMBackoffBase, gateOOMBackoffCap),
@@ -369,6 +397,7 @@ func (e Env) gatesIn(worktreePath string, gates []config.Gate, labelPrefix strin
 			},
 		}
 		r := e.Host.Shell(run)
+		run.Delay = 0
 		// Each red is narrated with its class (#312): infra, re-run once, or a test
 		// failure, which is final. An infra red that is red again is final too, and
 		// the re-run's log is classified as the first run's was, so a gate killed

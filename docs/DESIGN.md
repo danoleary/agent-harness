@@ -408,6 +408,10 @@ loop:
      test in another directory that imports a changed module; a gate's `list_command` prints that
      selection, and the implementation and review envelopes tell the session to run every file it
      lists (#496, ADR-0085).
+  if that red gate was KILLED on its run and its re-run (#472, likely OOM): no review re-launch
+     (#504, ADR-0090). Wait 120s, then re-run host-side the killed gate and the gates after it
+     (`gate-killed-*`) and re-decide; green -> push, a real red -> the re-launch above, still
+     killed -> the ordinary red-gate failure, nothing pushed.
   if recommend-close (BEH-603): worktree clean AND `git diff origin/main` is EMPTY
                 // a zero-net-diff branch (the empty-commit BEH-365 produced) — checked before the
                 // gate/review checks, after the clean-tree gate (a dirty tree may hide uncommitted work)

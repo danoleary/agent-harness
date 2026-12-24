@@ -97,3 +97,4 @@ catches a duplicate there.
 - [ADR-0087](0087-an-umbrella-whose-sub-issues-are-all-done-is-not-dispatched.md): An umbrella whose sub-issues are all done is not dispatched
 - [ADR-0088](0088-a-replay-keeps-the-branchs-empty-handoff-commits.md): A replay keeps the branch's empty handoff commits
 - [ADR-0089](0089-a-ci-fix-is-tested-for-conflicts-before-its-gates-and-a-pre-existing-conflict-does-not-drop-it.md): A CI fix is tested for conflicts before its gates, and a conflict the PR head already had does not drop it
+- [ADR-0090](0090-a-review-gate-killed-twice-is-re-run-host-side-not-handed-to-a-session.md): A review gate killed twice is re-run host-side, not handed to a session

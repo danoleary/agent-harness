@@ -421,9 +421,23 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	// gate stays the only push authority: the re-launch's own report decides
 	// nothing. verify.ReviewGateRetry keeps a dirty tree, a blocked verdict, an
 	// OOM, a cap and an unrunnable gate on the fail-closed path they always took.
+	//
+	// A gate killed on its run and its re-run (#472) is the host short of memory,
+	// which no review session can fix: re-launched over one, a session spent its
+	// cap measuring memory and checking the base out over its tree, then the gate
+	// passed on its next host run anyway (#504). So the gate is re-run host-side
+	// once more, after a longer wait, instead, and only a red that is not a
+	// double kill goes on to the re-launch. A gate still killed holds the push,
+	// as #472 left it (ADR-0090).
+	if gateRes.KilledTwice() && verify.ReviewGateRetry(gateRes.Outcome, reviewOutcome, wt.Clean()) {
+		log.Event(fmt.Sprintf("review ↻ host gate %q was killed twice (likely OOM) — not re-launching the review over an infra kill; re-running the gate host-side once more for memory to free (#504)", gateRes.FailedGate))
+		gateRes = fixes.RegateKilled(gateStep+"-killed", gateRes)
+		gateExit = gateRes.Outcome.ExitCode
+		result = verify.Review(wt, gateRes.Outcome, reviewOutcome)
+	}
 	headAfterReview, _ := wt.HeadSHA()
 	committed := headBeforeReview != "" && headAfterReview != headBeforeReview
-	if verify.ReviewGateRetry(gateRes.Outcome, reviewOutcome, wt.Clean()) && apiBack(reviewOutcome, "the red-gate re-launch") {
+	if !gateRes.KilledTwice() && verify.ReviewGateRetry(gateRes.Outcome, reviewOutcome, wt.Clean()) && apiBack(reviewOutcome, "the red-gate re-launch") {
 		over := "the implementation's handoff"
 		if committed {
 			over = "the review's own commit"
