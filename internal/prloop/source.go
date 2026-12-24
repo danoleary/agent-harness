@@ -222,8 +222,19 @@ type Source struct {
 	// reported is the last skip narrated per PR, so a PR skipped poll after poll
 	// for the same reason is narrated once.
 	reported map[int]string
-	log      loop.Narrator
-	now      func() time.Time
+	// cooling is the PRs backed off after a run whose CI fix a gate the
+	// environment failed twice held back (#500), by number: the head it was
+	// held at, until when, and the gate. In memory only: a restarted daemon's
+	// first run at that head only re-gates the saved fix.
+	cooling map[int]cooldown
+	log     loop.Narrator
+	now     func() time.Time
+}
+
+// cooldown is one PR backed off at head until until, after gate was killed.
+type cooldown struct {
+	head, gate string
+	until      time.Time
 }
 
 var _ loop.Source = (*Source)(nil)
@@ -234,7 +245,7 @@ func NewSource(gh GitHub, opts Options, held func() (map[string]string, error), 
 	if held == nil {
 		held = func() (map[string]string, error) { return nil, nil }
 	}
-	return &Source{gh: gh, opts: opts, held: held, reported: map[int]string{}, log: log, now: time.Now}
+	return &Source{gh: gh, opts: opts, held: held, reported: map[int]string{}, cooling: map[int]cooldown{}, log: log, now: time.Now}
 }
 
 // WatchWorktrees turns on the worktree check (#192, #231): a worktree other than
@@ -353,6 +364,9 @@ func (s *Source) judge(pr github.PullRequest, held holds) Candidate {
 		return skip("held (labelled %s)", s.opts.HeldLabel)
 	case held.tickets[pr.HeadBranch] != "":
 		return skip("branch held by %s in the ticket loop", held.tickets[pr.HeadBranch])
+	case s.coolingAt(pr):
+		cd := s.cooling[pr.Number]
+		return skip("%s %q over the saved CI fix at %s, likely for memory; backing off until %s before working it again (#500)", infraKilledSkip, cd.gate, short(cd.head), cd.until.UTC().Format("15:04:05Z"))
 	case worktree != "":
 		// No live run holds the branch, so the worktree is a leftover, not a hold
 		// (#231). One that cannot go without losing work is a skip, not an attempt:
@@ -502,7 +516,7 @@ func (s *Source) Next() (loop.WorkItem, *lease.Lease, bool, error) {
 func (s *Source) report(cands []Candidate) {
 	seen := map[int]bool{}
 	for _, c := range cands {
-		if !strings.HasPrefix(c.Skip, "branch checked out in worktree") {
+		if !strings.HasPrefix(c.Skip, "branch checked out in worktree") && !strings.HasPrefix(c.Skip, infraKilledSkip) {
 			continue
 		}
 		seen[c.PR.Number] = true
@@ -619,6 +633,33 @@ func (s *Source) HoldOnBase(it Item, sha, gate string) {
 	if err := s.gh.Comment(it.PR.Number, body); err != nil {
 		s.log.Event("loop … warning: could not take back the attempt on " + Key(it.PR.Number) + ": " + err.Error())
 	}
+}
+
+// infraKilledSkip opens the skip of a PR backed off after an infra gate kill.
+const infraKilledSkip = "the environment killed gate"
+
+// CoolDown backs it.PR off at its polled head for [InfraCooldown] after a run
+// whose committed CI fix gate, failed twice by the environment, held back
+// (#500). The run saved the fix, so the next run at that head only re-gates it;
+// working it at once would only meet the same short-of-memory host. A push is a
+// new head, which is worked at once. The attempt stays spent: a host that keeps
+// killing the gate hands the PR to a human once the budget is gone.
+func (s *Source) CoolDown(it Item, gate string) {
+	s.cooling[it.PR.Number] = cooldown{head: it.PR.HeadSHA, gate: gate, until: s.now().Add(InfraCooldown)}
+}
+
+// coolingAt reports whether pr is backed off at its head now, forgetting a
+// cooldown that has passed or whose head moved.
+func (s *Source) coolingAt(pr github.PullRequest) bool {
+	cd, ok := s.cooling[pr.Number]
+	if !ok {
+		return false
+	}
+	if cd.head != pr.HeadSHA || !s.now().Before(cd.until) {
+		delete(s.cooling, pr.Number)
+		return false
+	}
+	return true
 }
 
 // AwaitCI takes back the attempt Next recorded on it.PR when the CI watch ran out

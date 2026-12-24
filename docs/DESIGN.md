@@ -789,6 +789,12 @@ pipeline (one PR, worktree .claude/worktrees/pr-<n> on the PR's head branch):
       signature too is infra, not a test failure (#472)
     a gate killed on its run and its re-run is inconclusive, not red: the      // #499, ADR-0084
       gates after it run; none red -> push, run log + PR comment name the gate
+    a gate red twice with another infra cause over the fix, branch or merged  // #500, ADR-0092
+      -> hold: the watch ends, save HEAD as refs/harness/pending-fix/pr-<n>/<head>,
+      Result.InfraGate -> the Source skips the PR at <head> for InfraCooldown (30m)
+      the next run at <head>, no checkpoint -> re-gate the saved fix, no watch/session:
+        green -> push, drop it, Shipped;  killed again -> keep it, back off again;
+        red for real -> drop it, back to <head>, watch CI as usual
     a human branch is never reactively rebased (CIWatch.KeepHistory)
     CI still pending past the poll budget -> ci.Outcome.Pending, unknown not red:  // #421, ADR-0069
       narrate "⧗ CI still pending past the poll budget (not a red CI) on <checks> after <d> of polling

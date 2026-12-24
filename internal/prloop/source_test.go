@@ -1428,3 +1428,56 @@ func TestRequeueSpendsNoAttemptAndTheNextPollWorksThePRAgain(t *testing.T) {
 		t.Errorf("the refused poll must not have spent an attempt; posted %q", last)
 	}
 }
+
+// #500: the run after one whose CI fix an infra-killed gate held back started 10s
+// later on the same head, and met the same short-of-memory host. Now the Source
+// backs the PR off at that head for InfraCooldown, saying why once; a new head,
+// or the cooldown passing, works it again.
+func TestAnInfraHeldFixBacksThePROffAtItsHead(t *testing.T) {
+	gh := newFakeGitHub(harnessPR(1500, "c03b2dd"))
+	gh.checks["c03b2dd"] = github.ChecksRed
+	log := &quietLog{}
+	s := NewSource(gh, testOptions, nil, log)
+	now := testNow
+	s.now = func() time.Time { return now }
+
+	item, claim, ok, err := s.Next()
+	if !ok || err != nil {
+		t.Fatalf("Next = ok %v err %v", ok, err)
+	}
+	s.CoolDown(item.Context.(Item), "check")
+	if err := claim.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	now = testNow.Add(10 * time.Second)
+	if _, _, ok, _ := s.Next(); ok {
+		t.Fatal("the PR must be backed off at the head its gate was killed on")
+	}
+	if _, _, ok, _ := s.Next(); ok {
+		t.Fatal("the PR must stay backed off on the next poll too")
+	}
+	skips := 0
+	for _, e := range log.events {
+		if strings.Contains(e, "skip PR-1500") && strings.Contains(e, `gate "check"`) && strings.Contains(e, "backing off") {
+			skips++
+		}
+	}
+	if skips != 1 {
+		t.Errorf("the back-off must be narrated once, with its gate; events:\n%s", strings.Join(log.events, "\n"))
+	}
+
+	now = testNow.Add(InfraCooldown)
+	if _, claim, ok, _ := s.Next(); !ok {
+		t.Fatal("the PR is worked again once the cooldown has passed")
+	} else {
+		_ = claim.Release()
+	}
+
+	s.CoolDown(item.Context.(Item), "check")
+	gh.prs[0].HeadSHA = "d14e5f0"
+	gh.checks["d14e5f0"] = github.ChecksRed
+	if _, _, ok, _ := s.Next(); !ok {
+		t.Error("a new head is worked at once")
+	}
+}

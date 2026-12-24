@@ -436,6 +436,11 @@ type Result struct {
 	// unsettle the base-gates-red class on (#311). Empty when the base was red,
 	// not gated, or the Result is not the implementation stage's.
 	GreenBase string
+	// InfraGate names the gate the environment failed twice, a SIGKILL or the
+	// like, over a CI fix the PR loop saved unpushed (#500). Its red says nothing
+	// of the fix, and a run straight after would meet the same host, so the PR
+	// loop's Source backs the PR off before working it again. Empty otherwise.
+	InfraGate string
 }
 
 // ExitCode is the process exit code this Result means: 0 iff the work it reports

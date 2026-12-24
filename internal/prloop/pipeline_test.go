@@ -1997,3 +1997,194 @@ func TestFixReinstallsAResolvedLockfileBeforeEachRegate(t *testing.T) {
 		t.Errorf("the saved resolution's lockfile is installed before its re-gate, with no session: %v", retry.Calls)
 	}
 }
+
+// killedCIFixHost is a CIRed PR whose CIFix session commits a correct fix, whose
+// gates the environment fails with a download failure on their run and their
+// re-run while killed is set, and whose CI watch hands the red to that session
+// once. Not a SIGKILL: a gate killed twice is inconclusive, not a hold (#499).
+func killedCIFixHost(t *testing.T, repo *gittest.Repo, it Item, killed *bool) *hostio.Fake {
+	t.Helper()
+	h := hostio.NewFake(repo.Checkout(), ticket.Slug(Key(it.PR.Number)))
+	h.Branch = it.PR.HeadBranch
+	h.AgentFn = func(_ int, run hostio.AgentRun) session.Outcome {
+		if run.Label == "cifix-1" {
+			repo.Commit(h.Worktree(), "thing.go", "package thing\n", "Fix TestThing")
+		}
+		return session.Outcome{}
+	}
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if *killed && strings.HasPrefix(s.Label, "gate") {
+			return session.Outcome{ExitCode: 2, StderrTail: "pnpm install: read ECONNRESET"}
+		}
+		return session.Outcome{}
+	}
+	h.CIFn = func(w hostio.CIWatch) ci.Outcome {
+		if err := w.Fix(ci.FixInput{Logs: "FAIL TestThing", LogAvailable: true}); err != nil {
+			return ci.Outcome{Reason: "auto-fix session failed: " + err.Error()}
+		}
+		return ci.Outcome{OK: true, Reason: "green after the fix"}
+	}
+	return h
+}
+
+// #500, replayed: a CIFix session committed a correct fix, the host gate was
+// SIGKILLed on its run and its re-run, and the run pushed nothing — then removed
+// the "clean" worktree, and the next run at the same head watched CI, re-ran its
+// checks and launched a second session that redid the same fix, only for the
+// gate to be killed again. Now (with a download failure in place of the kill,
+// which #499 makes inconclusive) the held fix is saved under a harness ref, the run
+// asks its loop to back off, and the next run at that head re-gates the saved fix
+// with no CI watch and no session: still killed, it is kept and backed off again;
+// green, it is pushed.
+func TestFixKeepsACIFixAnInfraKilledGateHeldBackAndRegatesItNextRun(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(CIRed)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	killed := true
+	first := killedCIFixHost(t, repo, it, &killed)
+	log := pipelineLog(t)
+
+	res := Fix(first, pipelineCfg(), log, it, prDoctor())
+
+	if res.OK || res.InfraGate != "check" {
+		t.Fatalf("a fix the gate was killed over pushes nothing and asks for a back-off on gate check, got %+v", res)
+	}
+	assertWatchPushedNothing(t, first, repo, it.PR.HeadBranch, it.PR.HeadSHA)
+	pending := repo.Git(repo.Dir, "rev-parse", "refs/harness/pending-fix/pr-12/"+it.PR.HeadSHA)
+	if subject := repo.Git(repo.Dir, "log", "-1", "--format=%s", pending); subject != "Fix TestThing" {
+		t.Fatalf("the saved pending fix must be the session's commit, got %q", subject)
+	}
+	if events := readEvents(t, log); !strings.Contains(events, "saved the auto-fix") || !strings.Contains(events, "backing off") {
+		t.Errorf("the run log must say the fix was saved and the PR is backed off:\n%s", events)
+	}
+
+	// Still short of memory: no watch, no session, nothing pushed, the fix kept.
+	again := killedCIFixHost(t, repo, it, &killed)
+	res = Fix(again, pipelineCfg(), pipelineLog(t), it, prDoctor())
+	if res.OK || res.InfraGate != "check" {
+		t.Fatalf("a saved fix killed again pushes nothing and backs off again, got %+v", res)
+	}
+	if got := calls(again); strings.Contains(got, "watch-ci") || strings.Contains(got, "agent cifix") || !strings.Contains(got, "shell gate-pending-check") {
+		t.Errorf("only the gate re-runs over the saved fix; calls = %v", again.Calls)
+	}
+	assertWatchPushedNothing(t, again, repo, it.PR.HeadBranch, it.PR.HeadSHA)
+	if now := repo.Git(repo.Dir, "rev-parse", "refs/harness/pending-fix/pr-12/"+it.PR.HeadSHA); now != pending {
+		t.Fatalf("the saved fix must survive a second kill, got %s want %s", now, pending)
+	}
+
+	// Memory freed: the saved fix is gated green and pushed, with no session.
+	killed = false
+	retry := killedCIFixHost(t, repo, it, &killed)
+	res = Fix(retry, pipelineCfg(), pipelineLog(t), it, prDoctor())
+	if res.Disposition != stages.Shipped {
+		t.Fatalf("the saved fix, green now, ships, got %+v", res)
+	}
+	if got := calls(retry); strings.Contains(got, "watch-ci") || strings.Contains(got, "agent cifix") {
+		t.Errorf("no CI watch and no CIFix session over a saved fix; calls = %v", retry.Calls)
+	}
+	if now := repo.OnOrigin(it.PR.HeadBranch); now != pending {
+		t.Errorf("origin must have the saved fix %s, got %s", pending, now)
+	}
+	if out := repo.Git(repo.Dir, "for-each-ref", "refs/harness/pending-fix/"); out != "" {
+		t.Errorf("a pushed fix leaves no saved ref behind: %s", out)
+	}
+}
+
+// #500 with #508: origin/main moved to conflict with the PR head since the saved
+// fix was held back. The fix did not cause it, so, green on the branch now, it is
+// pushed as a session's fix would be, not dropped as red.
+func TestFixPushesASavedCIFixOverAPRHeadThatAlreadyConflicts(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(CIRed)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	killed := true
+	if res := Fix(killedCIFixHost(t, repo, it, &killed), pipelineCfg(), pipelineLog(t), it, prDoctor()); res.InfraGate == "" {
+		t.Fatalf("setup: want the fix held on infra, got %+v", res)
+	}
+	pending := repo.Git(repo.Dir, "rev-parse", "refs/harness/pending-fix/pr-12/"+it.PR.HeadSHA)
+	conflictWithMain(repo, it.PR.HeadBranch)
+
+	killed = false
+	retry := killedCIFixHost(t, repo, it, &killed)
+	res := Fix(retry, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if res.Disposition != stages.Shipped {
+		t.Fatalf("the saved fix, green on the branch, ships, got %+v", res)
+	}
+	if got := calls(retry); strings.Contains(got, "watch-ci") || strings.Contains(got, "agent cifix") || strings.Contains(got, "merge-check") {
+		t.Errorf("want the branch gate alone over the saved fix; calls = %v", retry.Calls)
+	}
+	if now := repo.OnOrigin(it.PR.HeadBranch); now != pending {
+		t.Errorf("origin must have the saved fix %s, got %s", pending, now)
+	}
+}
+
+// A saved fix whose re-gate is red for a real failure is dropped, and the run
+// works the PR as if there were none: the CI watch, and its CIFix session.
+func TestFixDropsASavedCIFixThatIsRedForReal(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(CIRed)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	killed := true
+	if res := Fix(killedCIFixHost(t, repo, it, &killed), pipelineCfg(), pipelineLog(t), it, prDoctor()); res.InfraGate == "" {
+		t.Fatalf("setup: want the fix held on infra, got %+v", res)
+	}
+
+	retry := killedCIFixHost(t, repo, it, &killed)
+	retry.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Label == "gate-pending-check" {
+			return session.Outcome{ExitCode: 1, StderrTail: "FAIL TestThing"}
+		}
+		return session.Outcome{}
+	}
+	res := Fix(retry, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if res.Disposition != stages.Shipped || res.InfraGate != "" {
+		t.Fatalf("the PR is worked afresh and the new fix ships, got %+v", res)
+	}
+	if got := calls(retry); !strings.Contains(got, "shell gate-pending-check|") || !strings.Contains(got, "watch-ci|agent cifix-1|") {
+		t.Errorf("want the saved fix gated, then the CI watch and its session; calls = %v", retry.Calls)
+	}
+}
+
+// #500: a fix green on the branch whose gate merged with origin/main the
+// environment fails twice is held and saved too, not refused and handed to a
+// second session.
+func TestFixKeepsACIFixWhoseMergeGateTheEnvironmentKilled(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(CIRed)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	repo.Merge("other.txt", "unrelated\n", "main moved on")
+	killed := false
+	h := killedCIFixHost(t, repo, it, &killed)
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if strings.HasPrefix(s.Label, "gate-cifix1-merge-check") {
+			return session.Outcome{ExitCode: 2, StderrTail: "pnpm install: read ECONNRESET"}
+		}
+		return session.Outcome{}
+	}
+	h.CIFn = func(w hostio.CIWatch) ci.Outcome {
+		for attempt := 0; attempt < 2; attempt++ {
+			err := w.Fix(ci.FixInput{Logs: "FAIL TestThing", LogAvailable: true})
+			if err == nil {
+				return ci.Outcome{OK: true}
+			}
+			if !errors.Is(err, ci.ErrFixRefused) {
+				return ci.Outcome{Reason: "auto-fix session failed: " + err.Error()}
+			}
+		}
+		return ci.Outcome{Reason: "CI still red"}
+	}
+
+	res := Fix(h, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if res.OK || res.InfraGate != "check" {
+		t.Fatalf("a fix whose merge gate was killed is held on infra, got %+v", res)
+	}
+	if got := agentLabels(h); slices.Contains(got, "cifix-2") {
+		t.Errorf("no second CIFix session over a fix the environment held back, got %v", got)
+	}
+	if out := repo.Git(repo.Dir, "for-each-ref", "refs/harness/pending-fix/"); out == "" {
+		t.Error("the fix must be saved for the next run")
+	}
+}

@@ -99,3 +99,4 @@ catches a duplicate there.
 - [ADR-0089](0089-a-ci-fix-is-tested-for-conflicts-before-its-gates-and-a-pre-existing-conflict-does-not-drop-it.md): A CI fix is tested for conflicts before its gates, and a conflict the PR head already had does not drop it
 - [ADR-0090](0090-a-review-gate-killed-twice-is-re-run-host-side-not-handed-to-a-session.md): A review gate killed twice is re-run host-side, not handed to a session
 - [ADR-0091](0091-a-ticket-citing-an-adr-missing-from-origin-main-is-dispatched-with-a-warning.md): A ticket citing an ADR missing from origin/main is dispatched with a warning
+- [ADR-0092](0092-a-ci-fix-an-infra-killed-gate-held-back-is-saved-and-the-pr-backed-off.md): A CI fix an infra-killed gate held back is saved, and the PR backed off

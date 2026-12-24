@@ -92,6 +92,8 @@ func (p Pipeline) Run(item loop.WorkItem, claim *lease.Lease) stages.Result {
 			p.Source.AwaitCI(it)
 		case out.Disposition == stages.CIAuthFailed:
 			p.Source.Requeue(it)
+		case out.InfraGate != "":
+			p.Source.CoolDown(it, out.InfraGate)
 		case errors.As(out.Err, &unsaved):
 			p.Source.HandOver(it, unsaved)
 		}
@@ -123,8 +125,10 @@ func (Pipeline) Recover(loop.WorkItem) (stages.Result, bool) { return stages.Res
 //     number (#267);
 //  3. watch_ci: watch CI to a verdict, and a red check gets a CIFix session over
 //     the failing logs whose committed fix must pass every gate before the watch
-//     may push it. A loop without it stops at the push, and works no red CI
-//     (config validation sees to that);
+//     may push it. A fix a gate the environment failed twice held back is saved,
+//     the PR is backed off, and the next run at the same head re-gates and pushes
+//     it with no watch and no session (#500, ADR-0092). A loop without it stops at
+//     the push, and works no red CI (config validation sees to that);
 //  4. retro: the retrospective mines the run's transcripts and files findings.
 //
 // The loop's fix and retro prompt bodies replace the defaults.
@@ -293,7 +297,77 @@ func (r *run) repair() stages.Result {
 		}
 		return stages.Result{}
 	}
+	if !r.pushed && r.target.Checkpoint == nil {
+		if out, done := r.resumeFix(); done {
+			return out
+		}
+	}
 	return r.watch()
+}
+
+// InfraCooldown is how long the PR loop leaves a PR at an unchanged head after
+// a run whose CI fix a gate the environment failed twice held back (#500): a run
+// straight after meets the same short-of-memory host.
+const InfraCooldown = 30 * time.Minute
+
+// resumeFix re-gates the CI fix an earlier run at this head committed and saved
+// when a gate the environment failed held it back (#500), with no CI watch and no
+// session, and reports whether that ended the run. Green, the fix is pushed and
+// the next poll judges CI on it; failed by the environment again, it stays saved
+// and the PR is backed off again. One a real red shows wrong is dropped, and the
+// branch goes back to the head for the watch to work afresh.
+func (r *run) resumeFix() (stages.Result, bool) {
+	wt := r.h.Worktree()
+	head := r.it.PR.HeadSHA
+	tip, found := wt.PendingFix(head)
+	if !found {
+		return stages.Result{}, false
+	}
+	r.log.Event(fmt.Sprintf("%s ↺ resuming the auto-fix %s an earlier run committed over %s, whose push a gate the environment failed held back — re-gating it instead of watching CI and launching a CIFix session (#500)", who, short(tip), short(head)))
+	if err := wt.ResumeResolution(tip); err != nil {
+		r.log.Event(fmt.Sprintf("%s ✗ could not move %s to the saved auto-fix %s: %v — nothing pushed", who, r.it.PR.HeadBranch, short(tip), err))
+		return stages.Result{}, true
+	}
+	gated := r.fixes.GatedCI(r.target)
+	err := gated.Regate(head)
+	switch {
+	case gated.Held != nil:
+		return r.holdFix(gated.Held), true
+	case err != nil && !errors.Is(err, ci.ErrPushUnwatched):
+		r.log.Event(fmt.Sprintf("%s ✗ the saved auto-fix %s is red over its re-gate: %v — dropped; working CI afresh (#500)", who, short(tip), err))
+		wt.DropPendingFixes()
+		if err := wt.ResumeResolution(head); err != nil {
+			r.log.Event(fmt.Sprintf("%s ✗ could not move %s back to %s: %v — nothing pushed", who, r.it.PR.HeadBranch, short(head), err))
+			return stages.Result{}, true
+		}
+		return stages.Result{}, false
+	}
+	if err := r.h.Push(); err != nil {
+		r.log.Event(fmt.Sprintf("%s ✗ push of the saved auto-fix %s failed: %v — it stays saved for the next run at this head", who, short(tip), err))
+		return stages.Result{}, true
+	}
+	r.pushed = true
+	wt.DropPendingFixes()
+	r.reportInconclusive(gated.Inconclusive)
+	r.log.Event(fmt.Sprintf("%s ✓ pushed the saved auto-fix %s — the next poll judges CI on it (#500)", who, short(tip)))
+	return stages.Result{OK: true, Disposition: stages.Shipped}, true
+}
+
+// holdFix ends a run whose committed CI fix a gate the environment failed twice
+// held back (#500). The fix is saved as a local ref keyed on the head it fixes,
+// so removing the clean worktree loses nothing and the next run at this head
+// re-gates it, and the result names the gate, so the Source backs the PR off for
+// [InfraCooldown] before working it again.
+func (r *run) holdFix(hold *fix.InfraHold) stages.Result {
+	head := r.it.PR.HeadSHA
+	switch tip, err := r.h.Worktree().SavePendingFix(head); {
+	case err != nil:
+		r.log.Event(fmt.Sprintf("%s … warning: could not save the committed auto-fix of %s: %v — the next run fixes CI again", who, short(head), err))
+	case tip != "":
+		r.log.Event(fmt.Sprintf("%s ⚑ saved the auto-fix %s of %s as a local ref, not pushed — the next run at this head re-gates it instead of watching CI and fixing it again (#500)", who, short(tip), short(head)))
+	}
+	r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the auto-fix is red twice with %s (exit %d): infra, not a test failure — nothing pushed; backing off %s before the loop works %s at %s again (#500)", who, hold.Gate, hold.Infra, hold.Exit, InfraCooldown, Key(r.it.PR.Number), short(head)))
+	return stages.Result{InfraGate: hold.Gate}
 }
 
 // resolve brings the conflicting branch onto origin/main and reports whether it is
@@ -495,6 +569,9 @@ func (r *run) watch() stages.Result {
 	r.sessions = r.sessions || gated.Attempts > 0
 	r.pushed = r.pushed || gated.Accepted > 0
 	r.reportInconclusive(gated.Inconclusive)
+	if gated.Held != nil && !r.pushed {
+		return r.holdFix(gated.Held)
+	}
 	switch {
 	case res.OK:
 		r.log.Event(who + " ✓ " + res.Reason)
