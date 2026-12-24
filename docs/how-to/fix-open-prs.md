@@ -123,8 +123,11 @@ red, it runs a CIFix session over the failing logs. Each failed job keeps the
 tail of its own log, and the logs open with a list of every failed job and how
 much of each was cut, so a noisy test job cannot push a build job's error out of
 the prompt (#516). The fix must be committed and every Gate must pass before
-anything is pushed. Pushes to a PR only append
-commits; the loop never opens a new PR.
+anything is pushed. Pushes to a PR only append commits; the loop never opens a
+new PR. The session is told that a green local run of a step the sandbox skips
+or cannot start, such as a prerender behind a sandbox env marker, does not
+reproduce CI. It then commits the fix it can defend from the log and marks it
+unverified in the sandbox (#519).
 
 If a Gate over the fix fails on its run and its re-run for an environment
 cause other than a kill, such as a download failure, nothing is pushed, but the

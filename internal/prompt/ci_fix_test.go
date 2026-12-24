@@ -356,3 +356,33 @@ func TestCIFixTellsSessionToFixEveryListedJob(t *testing.T) {
 		}
 	}
 }
+
+// #519, replayed: CI's build job prerendered the root page and failed on a
+// module-load fault in the Worker bundle. In the sandbox the project's local
+// build was green, because the project's sandbox marker env turned prerender
+// off, and with the marker unset the prerender's Worker runtime would not start.
+// The session could not run the failing step at all, so its green build was no
+// verdict. The envelope must say so, keep that green out of the escape hatch and
+// the flake early exit, and say how to commit a fix it cannot run.
+func TestCIFixSaysAStepTheSandboxSkipsOrCannotStartIsNotReproducedByAGreenRun(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		p := For(CIFix, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: "feat", WorktreePath: sampleWorktree, CILogs: sampleCILogs, CILogAvailable: available})
+		for _, want := range []*regexp.Regexp{
+			regexp.MustCompile(`(?i)env var that marks the sandbox`),
+			regexp.MustCompile(`(?i)prerender`),
+			regexp.MustCompile(`(?i)runtime the sandbox cannot start`),
+			regexp.MustCompile(`(?i)green local run proves nothing about it`),
+			regexp.MustCompile(`(?i)not a reproduction`),
+			regexp.MustCompile(`(?i)does not show the red was a one-off and is no reason to make no commit`),
+			regexp.MustCompile(`(?i)unverified in the sandbox`),
+		} {
+			if !want.MatchString(p) {
+				t.Errorf("log available=%v: ci-fix prompt missing the unreproducible-step steer %q", available, want)
+			}
+		}
+		// It qualifies the escape hatch, so it must come before it.
+		if strings.Index(p, "green local run proves nothing") > strings.Index(p, "Escape hatch") {
+			t.Errorf("log available=%v: unreproducible-step steer comes after the escape hatch", available)
+		}
+	}
+}
