@@ -114,7 +114,12 @@ skip=<OFFSET-200> count=600 2>/dev/null` cuts the same window.
 on that file. With `-o` and a bounded repeat in front of the literal, grep tries
 the match from nearly every byte offset: one such call has taken over six minutes
 where the fixed-string search takes under a second, and the Bash tool shows
-nothing until it returns (#310).
+nothing until it returns (#310). Inside a session's Bash call it often never
+starts: there `grep` is a shell function around the CLI's bundled ugrep, which
+rejects a large bound such as `.{0,200}` with `exceeds complexity limits`, even
+under `LC_ALL=C`. A function wins over PATH, so GNU grep at `/usr/bin/grep` is
+reached only as `command grep`; every Stage prompt's bash-quirk steer says so
+(#505).
 
 ## Checking a hook change against the pinned CLI
 
