@@ -23,6 +23,14 @@ type Recovery struct {
 	// Attempted=true, Shipped=false: the daemon hands the ticket to a human with it
 	// rather than releasing it to Todo, where it would be re-run to the same refusal.
 	Refused string
+	// Left is the push decision carried onto the tip a landing left when it
+	// replayed the branch and then could not push it or open its PR, nil otherwise.
+	// The replay rewrites the cleared commits' SHAs (a moved main, or a cherry-pick
+	// that crosses a wall-clock second), so the caller re-records it there, as the
+	// review's own landing does, or the next run no longer finds the tip the review
+	// cleared (#541). It stays ship pending only when the gate was and the remote
+	// was unreachable (ADR-0083).
+	Left *PushGate
 }
 
 // PushGate is the review stage's last push decision over a branch, as it recorded it
@@ -68,6 +76,17 @@ func (g PushGate) refusal() string {
 		why = append(why, gate)
 	}
 	return strings.Join(why, " and ")
+}
+
+// leftAt is g carried onto the tip a landing that failed with err left in wt, nil
+// when that tip cannot be read.
+func (g PushGate) leftAt(wt gitpkg.Worktree, err error) *PushGate {
+	head, herr := wt.HeadSHA()
+	if herr != nil || head == "" {
+		return nil
+	}
+	g.Head, g.ShipPending = head, g.ShipPending && Unreachable(err)
+	return &g
 }
 
 // Recover finishes a no-PR run whose fix was already committed on its branch but
@@ -165,8 +184,10 @@ func Recover(h Port, log EventSink, key string, gate *PushGate) Recovery {
 		log.Event("loop … " + key + " committed-fix recovery: branch became empty after rebase — nothing to ship")
 	case PushFailed:
 		log.Event("loop … " + key + " committed-fix recovery: push failed: " + landing.Err.Error())
+		return Recovery{Attempted: true, Left: gate.leftAt(wt, landing.Err)}
 	case PRFailed:
 		log.Event("loop … " + key + " committed-fix recovery: gh pr create failed: " + landing.Err.Error())
+		return Recovery{Attempted: true, Left: gate.leftAt(wt, landing.Err)}
 	}
 	return Recovery{Attempted: true}
 }
