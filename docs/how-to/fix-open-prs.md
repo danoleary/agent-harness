@@ -116,6 +116,13 @@ red, it runs a CIFix session over the failing logs. The fix must be committed an
 every Gate must pass before anything is pushed. Pushes to a PR only append
 commits; the loop never opens a new PR.
 
+If a Gate over the fix fails on its run and its re-run for an environment
+cause other than a kill, such as a download failure, nothing is pushed, but the
+fix is kept as a local ref.
+The loop leaves the PR alone at that head for 30 minutes. The next run then
+re-gates the saved fix and pushes it, with no CI watch and no session (#500,
+ADR-0092).
+
 Every fix is checked host-side before it is pushed: the conflict session must
 leave a clean tree with `origin/main` in its history, a CI fix must be committed,
 and every Gate must be green. If any check fails, nothing is pushed. One

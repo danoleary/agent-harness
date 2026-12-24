@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danoleary/agent-harness/internal/github"
 	"github.com/danoleary/agent-harness/internal/gittest"
 	"github.com/danoleary/agent-harness/internal/lease"
 	"github.com/danoleary/agent-harness/internal/loop"
@@ -83,5 +84,26 @@ func TestRunRequeuesAPRWhoseChecksPollWasRefused(t *testing.T) {
 	}
 	if posted := strings.Join(gh.posted[1466], "\n"); !strings.Contains(posted, "void sha=7c2d9e1") {
 		t.Errorf("the attempt must be taken back on the PR; posted %q", posted)
+	}
+}
+
+// #500: a run whose CI fix an infra-killed gate held back hands the PR to its
+// Source to back off, so the loop does not work it again at once.
+func TestRunBacksOffAPRWhoseFixAnInfraKilledGateHeldBack(t *testing.T) {
+	configuredCheckout(t)
+	gh := newFakeGitHub(harnessPR(1500, "c03b2dd"))
+	gh.checks["c03b2dd"] = github.ChecksRed
+	source := NewSource(gh, testOptions, nil, &quietLog{})
+	p := Pipeline{
+		Loop:   prDoctor(),
+		Source: source,
+		RunLock: func(string, string, func() stages.Result) stages.Result {
+			return stages.Result{InfraGate: "check"}
+		},
+	}
+	it := Item{PR: harnessPR(1500, "c03b2dd"), Kind: CIRed}
+	p.Run(loop.WorkItem{Key: Key(1500), Branch: it.PR.HeadBranch, Context: it}, &lease.Lease{})
+	if _, _, ok, _ := source.Next(); ok {
+		t.Error("the PR must be backed off at the head its gate was killed on")
 	}
 }
