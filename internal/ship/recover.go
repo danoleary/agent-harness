@@ -165,6 +165,13 @@ func Recover(h Port, log EventSink, key string, gate *PushGate) Recovery {
 		log.Event("loop … " + key + " committed-fix recovery: branch became empty after rebase — nothing to ship")
 	case PushFailed:
 		log.Event("loop … " + key + " committed-fix recovery: push failed: " + landing.Err.Error())
+		// The replay re-picked every commit with a new committer date, and nothing
+		// reached origin. Put the branch back on the tip the Gates covered, or the
+		// review's record over it, a ship-pending verdict included, names a commit
+		// the branch no longer stands on and the next run re-runs every session (#536).
+		if err := wt.ResetTo(head); err != nil {
+			log.Event("loop … " + key + " committed-fix recovery: warning: could not put the branch back on its gated tip " + head + ": " + err.Error())
+		}
 	case PRFailed:
 		log.Event("loop … " + key + " committed-fix recovery: gh pr create failed: " + landing.Err.Error())
 	}

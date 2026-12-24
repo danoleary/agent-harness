@@ -125,7 +125,7 @@ func (w Worktree) mergeBase() RebaseReport {
 // ResumeResolution moves the worktree's branch to a saved resolution, tip, as if
 // the session that made it had just finished.
 func (w Worktree) ResumeResolution(tip string) error {
-	return w.run("git", "-C", w.path, "reset", "-q", "--hard", tip)
+	return w.ResetTo(tip)
 }
 
 // DropResolutions deletes every resolution saved for the slug: one that was

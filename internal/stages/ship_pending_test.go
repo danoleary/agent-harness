@@ -63,6 +63,10 @@ func firstRunLosesTheRemote(t *testing.T, h *hostio.Fake, repo *gittest.Repo, lo
 		t.Fatalf("a push that cannot reach the remote ships nothing, got %+v", res)
 	}
 	h.OpenPRThere = false
+	// The daemon's recovery runs on a later second than the review, and its replay
+	// re-picks every commit with the clock's committer date: pin a later one, or the
+	// rewritten tip only shows when the two straddle a second (#536).
+	t.Setenv("GIT_COMMITTER_DATE", "2030-01-01T00:00:00Z")
 	if rec := ship.Recover(h, log, key, LastPushGate(log.Dir)); rec.Shipped {
 		t.Fatalf("the recovery cannot reach the remote either, got %+v", rec)
 	}
