@@ -119,7 +119,8 @@ func (Pipeline) Recover(loop.WorkItem) (stages.Result, bool) { return stages.Res
 //     then every gate, and pushes to the existing branch — force-with-lease after a
 //     rebase, plain after a merge. A resolution the gates hold back is saved, and
 //     the next run at the same head, on the same origin/main, re-gates and pushes
-//     it with no session (#252). A gate whose skip_when_only matches every path of
+//     it with no session (#252). One red only on a Gate the PR's pre-merge head
+//     fails alone too is the PR's own red, and is pushed (#523, ADR-0096). A gate whose skip_when_only matches every path of
 //     the diff against origin/main is skipped, here and over a CI fix (#221). A pushed resolution that renumbered one of the
 //     branch's ADRs has the PR's title and description rewritten to the new
 //     number (#267);
@@ -396,6 +397,7 @@ func (r *run) resolve() (out stages.Result, ok bool) {
 		Target:   r.target,
 		Strategy: r.it.Strategy(),
 		Regate:   func(e fix.Env) fix.GateResult { return e.ResolutionGates("gate") },
+		Head:     head,
 	}
 	// Say what became of a saved resolution, so the run log shows the reuse path
 	// ran (#479).
@@ -467,7 +469,8 @@ func (r *run) resume(tip string) (out stages.Result, ok bool) {
 	}
 	// The resolution stands on origin/main, so it runs the gates origin/main
 	// declares now (#509).
-	if gate := r.fixes.OnBase().ResolutionGates("gate"); !gate.Green() || !wt.Clean() {
+	onBase := r.fixes.OnBase()
+	if gate := onBase.ResolutionGates("gate"); !gate.Green() || !wt.Clean() {
 		if gate.NeverRan() && wt.Clean() {
 			r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the saved resolution never ran (exit %d): %s — infra, not a test failure; nothing pushed, and the resolution stays saved for the next run at this head (#507)", who, gate.FailedGate, gate.Outcome.ExitCode, gate.Infra))
 			return stages.Result{}, false
@@ -475,6 +478,15 @@ func (r *run) resume(tip string) (out stages.Result, ok bool) {
 		if gate.Infra != "" && wt.Clean() {
 			r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the saved resolution is red twice with %s (exit %d): infra, not a test failure — nothing pushed; the resolution stays saved for the next run at this head (#472)", who, gate.FailedGate, gate.Infra, gate.Outcome.ExitCode))
 			return stages.Result{}, false
+		}
+		// A PR red at its own head before the merge fails every re-gate of its
+		// saved resolution the same way: compare the head, or no run ever pushes it
+		// (#523).
+		if wt.Clean() {
+			if red := onBase.RedHead(gate, head); red != nil {
+				r.log.Event(fmt.Sprintf("%s ⚑ PR head red before merge, resolution not at fault: gate %q over the saved resolution is red (exit %d), and the PR's pre-merge head %s fails it too alone — pushing the resolution; the PR's CI judges the red it already had (#523)", who, gate.FailedGate, gate.Outcome.ExitCode, short(head)))
+				return stages.Result{}, true
+			}
 		}
 		r.log.Event(fmt.Sprintf("%s ✗ gate re-run over the saved resolution failed (exit %d) — nothing pushed; the resolution stays saved for the next run at this head (#252)", who, gate.Outcome.ExitCode))
 		return stages.Result{}, false
