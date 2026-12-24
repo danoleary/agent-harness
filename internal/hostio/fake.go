@@ -205,6 +205,7 @@ func (f *Fake) TicketAlreadyOnMain(key string) (gitpkg.Landed, bool) {
 	return f.co.TicketAlreadyOnMain(key)
 }
 func (f *Fake) LandedSince(since time.Time) []gitpkg.Landed { return f.co.LandedSince(since) }
+func (f *Fake) MissingADRs(nums []string) []string          { return f.co.MissingADRs(nums) }
 func (f *Fake) ResolvedAdvisory(string, string) string      { return f.Resolved }
 
 // --- remote ---

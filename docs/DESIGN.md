@@ -138,6 +138,15 @@ runnable by hand against a ticket id before the next is added:
    ([ADR-0034](https://github.com/danoleary/agent-harness/blob/main/docs/adr/0034-adr-numbers-are-reserved-in-an-append-only-index.md)):
    other ADRs land while a ticket waits. The retrospective envelope, which drafts
    tickets as findings, tells a finding to name a new ADR by slug only.
+   A sixth advisory (`git.MissingADRs`, #502,
+   [ADR-0091](https://github.com/danoleary/agent-harness/blob/main/docs/adr/0091-a-ticket-citing-an-adr-missing-from-origin-main-is-dispatched-with-a-warning.md))
+   fires when the ticket cites an ADR as `ADR-NNNN` (`Ticket.ADRRefs`) that has
+   no `docs/adr/NNNN-*.md` on `origin/main`: a planned ADR, or one on an
+   unmerged branch, which the sandbox cannot read. Implementation and review both
+   log it, and their envelopes name the missing ADR, make the ticket's
+   acceptance criteria the only spec and ask for the gap, and any choice made in
+   its place, in the handoff. An `origin/main` with no ADR under `docs/adr/`
+   raises nothing.
    With a `[sentry]` table (#211,
    [ADR-0041](https://github.com/danoleary/agent-harness/blob/main/docs/adr/0041-the-host-fetches-the-sentry-issues-a-ticket-cites-into-the-prompt.md)),
    the host also reads the Sentry issues the body cites (`HERD-3P`, or an issue
