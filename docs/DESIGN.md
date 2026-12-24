@@ -543,6 +543,14 @@ loop:
     resets the count. Only 5 in a row, or a budget spent while GitHub is unreachable, ends the poll, and
     that fails SOFT: pass with "CI watch unavailable: network or server errors reaching GitHub,
     check CI manually — PR was pushed OK; last error: …", not "CI did not go green".
+  pinned to the pushed head (#515, ADR-0095): before each `gh pr checks` the poll reads the PR's
+    headRefOid; while GitHub still has the PR at the commit before the push, the poll keeps waiting
+    and never returns that old head's checks, and the no-checks grace counts from when the PR reached
+    the pushed head. An empty check list is "no checks yet", not green. After
+    a fix, each check it answered must be back on the new head before a pass counts. The mergeability
+    read is pinned the same way: a verdict for another head reads as UNKNOWN. AwaitHeadRun retries a
+    run-list read that got no answer like the checks poll (#517); if GitHub stays unreachable, the watch
+    ends Pending + Unreachable, "CI state unknown (not a red CI): …", never "CI did not go green".
   poll fault (#383): a `gh pr checks` call exec could not start at all (gh is not on the harness PATH,
     `exec: "gh": executable file not found in $PATH`) -> errGhMissing. A missing binary is permanent, so
     the poll stops at the first call with no retry, and the watch ends NOT OK with PollFault set and

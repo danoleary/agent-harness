@@ -167,6 +167,11 @@ type Outcome struct {
 	// Polled is the budget a Pending outcome's poll ran to, when the poll recorded
 	// it; the zero value otherwise (#424).
 	Polled PollSpend
+	// Unreachable marks the Pending outcome where GitHub stayed unreachable while
+	// the watch confirmed CI re-ran for a fix it pushed: CI state unknown, not a red
+	// CI, and the next poll re-reads the pushed head's CI before any fix session
+	// (#517).
+	Unreachable bool
 }
 
 // PendingNarration is the run-log line the PR and security-alerts loops write for
@@ -174,6 +179,9 @@ type Outcome struct {
 // It names the knobs a Consumer whose CI graph outlasts the poll raises in its
 // .agent-harness/.env.
 func PendingNarration(o Outcome) string {
+	if o.Unreachable {
+		return "CI state unknown (not a red CI): " + o.Reason
+	}
 	line := "CI still pending past the poll budget (not a red CI)"
 	if len(o.Failing) > 0 {
 		line += " on " + flakeNames(o.Failing, nil)
@@ -525,9 +533,20 @@ func pollErrOutcome(err error, checks []Check) Outcome {
 // ciRerunErrOutcome turns an AwaitHeadRun failure into an outcome. The fix was
 // pushed, but the harness could not confirm CI re-ran for it: ErrCIRerunTimeout
 // means CI never started a run for the new HEAD within the budget (don't keep
-// guessing — leave the PR for a human to re-run); any other error is a real gh/git
-// failure surfaced verbatim. Either way the PR + worktree are kept (BEH-493).
+// guessing — leave the PR for a human to re-run); a run of reads that got no answer
+// from GitHub (errPollTransient) leaves CI state unknown, a Pending outcome the next
+// poll re-reads (#517); any other error is a real gh/git failure surfaced verbatim.
+// Either way the PR + worktree are kept (BEH-493).
 func ciRerunErrOutcome(err error, failed []Check) Outcome {
+	if errors.Is(err, errPollTransient) {
+		return Outcome{
+			OK:          false,
+			Pending:     true,
+			Unreachable: true,
+			Reason:      "pushed the fix, but GitHub could not be reached to confirm CI re-ran for it; the next poll re-reads the pushed commit's CI — last error: " + err.Error(),
+			Failing:     failed,
+		}
+	}
 	if errors.Is(err, ErrCIRerunTimeout) {
 		return Outcome{
 			OK:      false,

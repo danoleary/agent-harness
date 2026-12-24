@@ -102,3 +102,4 @@ catches a duplicate there.
 - [ADR-0092](0092-a-ci-fix-an-infra-killed-gate-held-back-is-saved-and-the-pr-backed-off.md): A CI fix an infra-killed gate held back is saved, and the PR backed off
 - [ADR-0093](0093-a-headless-session-never-ends-its-turn-on-a-background-run.md): A headless session never ends its turn on a background run, and a resolution whose run was killed is unverified
 - [ADR-0094](0094-a-gate-that-never-ran-is-no-verdict-and-a-rebased-branch-runs-mains-gates.md): A gate that never ran is no verdict, and a rebased branch runs main's gates
+- [ADR-0095](0095-every-ci-watch-read-is-pinned-to-the-pushed-head.md): Every CI watch read is pinned to the pushed head
