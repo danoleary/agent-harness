@@ -31,7 +31,14 @@ session and runs no Gate: it lands the branch.**
    refused or reset connection, no route, `gh`'s offline wording, or a call killed
    at its timeout. A push the remote answered and refused (a rejected lease, a
    hook, a 403) is recorded as a plain push decision, and the re-run takes the
-   whole pipeline as before. Every later write of the record clears the flag.
+   whole pipeline as before. Every later write of the record clears the flag,
+   with one exception: the daemon's committed-fix recovery that follows the
+   no-PR run replays the branch too, and a replay rewrites the cleared commits'
+   SHAs whenever main moved or a cherry-pick crosses a wall-clock second. When
+   its push or PR then fails, it re-records the review's decision over the tip
+   it left, still ship pending if it was and the remote was unreachable, the
+   same rule the review's own landing follows (#541). Without that, the next
+   run found the record on the old tip and took the whole pipeline.
 2. **The check** (`pendingShip`) reads the record and then git, as ADR-0016
    requires. It holds only when the record is ship pending over green Gates with
    no blocked verdict, and the worktree exists, is clean, is ahead of

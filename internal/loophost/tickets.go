@@ -474,7 +474,7 @@ func (p *TicketPipeline) Recover(item loop.WorkItem) (stages.Result, bool) {
 	}
 	attempted := false
 	res := underRunLock(cfg, item.Key, runID, p.log, func() stages.Result {
-		rec := ship.Recover(hostio.New(cfg, log, runID, false, ticket.Slug(item.Key)), p.log, item.Key, stages.LastPushGate(log.Dir))
+		rec := stages.Recover(hostio.New(cfg, log, runID, false, ticket.Slug(item.Key)), p.log, log.Dir, item.Key)
 		attempted = rec.Attempted
 		return recovered(rec)
 	})

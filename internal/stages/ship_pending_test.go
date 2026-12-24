@@ -9,7 +9,6 @@ import (
 	"github.com/danoleary/agent-harness/internal/hostio"
 	"github.com/danoleary/agent-harness/internal/runlog"
 	"github.com/danoleary/agent-harness/internal/session"
-	"github.com/danoleary/agent-harness/internal/ship"
 )
 
 // The #490 incident's remote errors: the pre-rebase fetch and the push both timed
@@ -63,7 +62,7 @@ func firstRunLosesTheRemote(t *testing.T, h *hostio.Fake, repo *gittest.Repo, lo
 		t.Fatalf("a push that cannot reach the remote ships nothing, got %+v", res)
 	}
 	h.OpenPRThere = false
-	if rec := ship.Recover(h, log, key, LastPushGate(log.Dir)); rec.Shipped {
+	if rec := Recover(h, log, log.Dir, key); rec.Shipped {
 		t.Fatalf("the recovery cannot reach the remote either, got %+v", rec)
 	}
 }
@@ -172,5 +171,74 @@ func TestShipPendingHoldsOnlyForANetworkFailureOverTheClearedTip(t *testing.T) {
 				t.Errorf("want an implementation session on the re-run, got none")
 			}
 		})
+	}
+}
+
+// The #541 flake, made certain: the committed-fix recovery after the failed run
+// replays the cleared branch and then cannot push it either. When the replay
+// rewrites the tip — here a sibling merge to main moves it; in the flake a
+// cherry-pick crossing a wall-clock second did — the next run must still find the
+// branch ship pending over the tip the recovery left, and land it with no session.
+func TestARecoveryWhoseReplayRewroteTheClearedTipKeepsItShipPending(t *testing.T) {
+	h, repo := fresh(t, "#490")
+	log := stageLog(t, "#490")
+	h.AgentFn = commitsHandoff(h, repo)
+	if res := Implementation(h, stageCfg(), log, Args{Identifier: "#490"}); !res.OK {
+		t.Fatalf("implementation: want a verified handoff, got %+v", res)
+	}
+	h.AgentFn = reviewsWithAFix(h, repo)
+	h.FetchErr, h.ForcePushErr = fetchTimeout, connectTimeout
+	if res := Review(h, stageCfg(), log, Args{Identifier: "#490"}); res.Disposition == Shipped {
+		t.Fatalf("a push that cannot reach the remote ships nothing, got %+v", res)
+	}
+	cleared, _ := h.Worktree().HeadSHA()
+
+	repo.Merge("sibling.txt", "a sibling's change\n", "Land a sibling PR")
+	h.FetchErr = nil
+	h.OpenPRThere = false
+	if rec := Recover(h, log, log.Dir, "#490"); rec.Shipped {
+		t.Fatalf("the recovery cannot push either, got %+v", rec)
+	}
+	if replayed, _ := h.Worktree().HeadSHA(); replayed == cleared {
+		t.Fatalf("the recovery's replay left the tip at %s; want it rewritten onto the moved main", cleared)
+	}
+
+	h.ForcePushErr = nil
+	h.AgentFn = noStage(t, "a branch the review cleared and only the network kept from origin")
+	sessions := len(h.Agents)
+	if res := Implementation(h, stageCfg(), log, Args{Identifier: "#490"}); !res.OK {
+		t.Fatalf("implementation: want the stage skipped as OK, got %+v", res)
+	}
+	if res := Review(h, stageCfg(), log, Args{Identifier: "#490"}); !res.OK || res.Disposition != Shipped {
+		t.Fatalf("the cleared branch lands on the next run, got %+v", res)
+	}
+	if len(h.Agents) != sessions {
+		t.Errorf("agent runs = %v, want none on the re-run", labels(h.Agents[sessions:]))
+	}
+}
+
+// A recovery push the remote answered and refused is recorded over the replayed
+// tip as a plain push decision, as the review's own landing records it (ADR-0083):
+// the next run takes the whole pipeline.
+func TestARecoveryPushTheRemoteRefusedIsNotShipPending(t *testing.T) {
+	h, repo := fresh(t, "#490")
+	log := stageLog(t, "#490")
+	h.AgentFn = commitsHandoff(h, repo)
+	if res := Implementation(h, stageCfg(), log, Args{Identifier: "#490"}); !res.OK {
+		t.Fatalf("implementation: want a verified handoff, got %+v", res)
+	}
+	h.AgentFn = reviewsWithAFix(h, repo)
+	h.FetchErr, h.ForcePushErr = fetchTimeout, connectTimeout
+	Review(h, stageCfg(), log, Args{Identifier: "#490"})
+
+	repo.Merge("sibling.txt", "a sibling's change\n", "Land a sibling PR")
+	h.FetchErr = nil
+	h.ForcePushErr = errors.New("git push: ! [rejected] feat/gh-490 -> feat/gh-490 (stale info)\nerror: failed to push some refs")
+	h.OpenPRThere = false
+	Recover(h, log, log.Dir, "#490")
+
+	head, _ := h.Worktree().HeadSHA()
+	if g := LastPushGate(log.Dir); g == nil || g.Head != head || g.ShipPending || !g.GateRan {
+		t.Errorf("LastPushGate = %+v, want the gate-green decision over the replayed tip %s, not ship pending", g, head)
 	}
 }
