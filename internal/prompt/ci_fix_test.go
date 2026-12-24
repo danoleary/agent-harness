@@ -331,3 +331,15 @@ func TestCIFixSaysTheCheckAlreadyFailedOnACIRerun(t *testing.T) {
 		}
 	}
 }
+
+// #518: a session whose cap ran out inside a long verification run lost the fix
+// it had not committed. The harness gates committed work after a cap kill, so
+// the prompt says to commit the fix before the long run, whatever the logs.
+func TestCIFixSaysToCommitBeforeALongVerificationRun(t *testing.T) {
+	for _, available := range []bool{true, false} {
+		p := For(CIFix, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: "feat", WorktreePath: sampleWorktree, CILogs: sampleCILogs, CILogAvailable: available})
+		if !strings.Contains(p, "Commit the fix before any long verification run") || !strings.Contains(p, "gates and pushes the commits a session made before its cap killed it") {
+			t.Errorf("logAvailable=%v: the prompt does not say to commit before a long verification run", available)
+		}
+	}
+}

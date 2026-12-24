@@ -122,6 +122,13 @@ var ErrSpendingCapActive = errors.New("auto-fix skipped: spending cap reached, r
 // once; the callback hands that attempt the reason it refused.
 var ErrFixRefused = errors.New("auto-fix refused before the push")
 
+// ErrPushUnwatched is what a Fix callback wraps when it accepted a fix CI cannot
+// judge yet: the PR head already conflicts with origin/main, which the fix did
+// not cause, and GitHub runs no CI on a conflicting PR (#508). WatchAndFix pushes
+// the fix and ends the watch, without waiting for a CI run that never starts; the
+// conflict is the next run's to resolve, and its re-gate covers the fix.
+var ErrPushUnwatched = errors.New("auto-fix pushed unwatched")
+
 // Outcome is the terminal result of watching (and trying to fix) CI.
 type Outcome struct {
 	OK bool
@@ -268,7 +275,10 @@ func WatchAndFix(d Driver, cfg Config, now func() time.Time) Outcome {
 			}
 		}
 		refused = nil
-		if err := d.Fix(failed, redOnRerun); err != nil {
+		var unwatched error
+		if err := d.Fix(failed, redOnRerun); errors.Is(err, ErrPushUnwatched) {
+			unwatched = err
+		} else if err != nil {
 			// A fix the harness's own gate already showed is still red is not
 			// pushed: CI would only say so again, a whole CI round later (#259).
 			if errors.Is(err, ErrFixRefused) {
@@ -291,6 +301,9 @@ func WatchAndFix(d Driver, cfg Config, now func() time.Time) Outcome {
 		}
 		if err := d.Push(); err != nil {
 			return Outcome{OK: false, Reason: "pushing the fix failed: " + err.Error(), Failing: failed}
+		}
+		if unwatched != nil {
+			return Outcome{OK: false, Reason: "pushed the auto-fix without watching CI for it: " + unwatched.Error(), Failing: failed}
 		}
 		// The next red is CI on the pushed fix, a commit no re-run touched.
 		redOnRerun = false

@@ -539,6 +539,13 @@ func (e Env) GatedCI(t Target) *GatedCI { return &GatedCI{env: e, ciFix: e.CI(t)
 // re-trigger commit was added, or its commits cancel out — leaves the tree the
 // branch was pushed with, so the branch is not gated again (#396). Only the merge
 // gate can see something new, and only when origin/main has moved.
+//
+// Before any gate, the fix's merge with origin/main is tested with merge-tree
+// ([GatedCI.conflictCheck], #508, ADR-0089): a conflict the fix causes refuses it
+// at once, and one the PR head already had is no reason to drop it, so it is
+// gated on the branch alone and returned wrapping [ci.ErrPushUnwatched]. A
+// session that exited non-zero after committing over a clean tree has its
+// commits gated all the same (#518).
 func (g *GatedCI) Fix(in ci.FixInput) error {
 	g.Attempts++
 	if g.refusal != "" {
@@ -546,15 +553,24 @@ func (g *GatedCI) Fix(in ci.FixInput) error {
 	}
 	wt := g.env.Host.Worktree()
 	before, _ := wt.HeadSHA()
-	if err := g.ciFix(in); err != nil {
+	if err := g.ciFix(in); err != nil && !g.committedBeforeExit(err, before) {
 		return err
 	}
 	label := fmt.Sprintf("gate-cifix%d", g.Attempts)
 	var gate GateResult
 	var killed []string
 	fixed, err := wt.ChangedSince(before)
+	if before == "" || err != nil {
+		fixed = nil
+	}
+	// The merge-tree test takes a second and the gates can take most of an hour:
+	// run it first (#508).
+	unwatched, err := g.conflictCheck(before, fixed)
+	if err != nil {
+		return err
+	}
 	switch {
-	case before == "" || err != nil:
+	case fixed == nil:
 		gate, killed = g.env.gatesThrough(label, nil, true)
 	case len(fixed) == 0:
 		g.env.Log.Event(fmt.Sprintf("%s · no code change from auto-fix %d — skipping the host re-gate of the branch (#396)", g.env.Who, g.Attempts))
@@ -564,7 +580,12 @@ func (g *GatedCI) Fix(in ci.FixInput) error {
 	if !gate.Green() {
 		return fmt.Errorf("gate %q is red over auto-fix %d (exit %d) — not pushing", gate.FailedGate, g.Attempts, gate.Outcome.ExitCode)
 	}
-	killedMerged, err := g.mergeGate(label)
+	if unwatched != nil {
+		g.accept(killed, false)
+		g.Accepted++
+		return unwatched
+	}
+	killedMerged, err := g.mergeGate(label, fixed)
 	if err != nil {
 		return err
 	}
@@ -572,6 +593,85 @@ func (g *GatedCI) Fix(in ci.FixInput) error {
 	g.accept(killedMerged, true)
 	g.Accepted++
 	return nil
+}
+
+// committedBeforeExit reports whether an auto-fix session that exited non-zero,
+// on its cap or otherwise, left commits past before over a clean worktree (#518).
+// Those are gated as a finished session's would be: the gates, not the exit
+// code, are the verdict. A spending-cap abort ran no session, and one that
+// committed nothing, or left work uncommitted, has nothing whole to gate.
+func (g *GatedCI) committedBeforeExit(err error, before string) bool {
+	var exit *sessionExitError
+	if !errors.As(err, &exit) || before == "" {
+		return false
+	}
+	wt := g.env.Host.Worktree()
+	head, herr := wt.HeadSHA()
+	if herr != nil || head == before || !wt.Clean() {
+		return false
+	}
+	how := fmt.Sprintf("exited %d after committing", exit.outcome.ExitCode)
+	if exit.outcome.CapKilled {
+		how = fmt.Sprintf("hit its cap after committing (exit %d)", exit.outcome.ExitCode)
+	}
+	g.env.Log.Event(fmt.Sprintf("%s ↻ auto-fix session %d %s up to %s — gating its commits as a finished session's: the exit code is not the verdict (#518)", g.env.Who, exit.attempt, how, shortSHA(head)))
+	return true
+}
+
+// conflictCheck is the merge-tree test of the fix's HEAD with origin/main, run
+// before any gate (#508): a fix that cannot merge is refused at once, with no
+// gate spent on it. When the PR head before the fix already conflicted, the fix
+// did not cause it: unwatched, wrapping [ci.ErrPushUnwatched], says the fix is
+// to be gated on the branch alone and pushed, and the conflict left to the next
+// run's resolution, which re-gates the fix with it. Its merge cannot be built, so
+// it is not merge-gated. A session that changed no code has nothing to push over
+// such a conflict, and is refused. A test git cannot run leaves the verdict to
+// the merge gate's trial merge. fixed is what the fix changed, nil when unknown.
+func (g *GatedCI) conflictCheck(before string, fixed []string) (unwatched, err error) {
+	e := g.env
+	if ferr := e.Host.FetchMain(); ferr != nil {
+		e.Log.Event(e.Who + " … warning: could not refresh origin/main before testing the fix's merge with it: " + ferr.Error())
+	}
+	wt := e.Host.Worktree()
+	conflicts, cerr := wt.MergeConflicts("HEAD", gitpkg.BaseRef)
+	if cerr != nil || len(conflicts) == 0 {
+		return nil, nil
+	}
+	in := strings.Join(conflicts, ", ")
+	var pre []string
+	if before != "" {
+		pre, _ = wt.MergeConflicts(before, gitpkg.BaseRef)
+	}
+	if len(pre) == 0 {
+		e.Log.Event(fmt.Sprintf("%s ✗ auto-fix %d conflicts with %s in %s%s — not pushing, and no gate run over it (#508)", e.Who, g.Attempts, gitpkg.BaseRef, in, g.touched(conflicts, fixed)))
+		return nil, fmt.Errorf("auto-fix %d conflicts with %s in %s%s — not pushing", g.Attempts, gitpkg.BaseRef, in, g.touched(conflicts, fixed))
+	}
+	base := fmt.Sprintf("the PR head %s already conflicts with %s in %s, before auto-fix %d%s", shortSHA(before), gitpkg.BaseRef, strings.Join(pre, ", "), g.Attempts, g.touched(pre, fixed))
+	if fixed != nil && len(fixed) == 0 {
+		e.Log.Event(fmt.Sprintf("%s ✗ %s, and the fix changed no code — nothing to push: CI runs on no commit of a conflicting PR; the next run resolves the conflict (#508)", e.Who, base))
+		return nil, fmt.Errorf("%s, and auto-fix %d changed no code — not pushing", base, g.Attempts)
+	}
+	e.Log.Event(fmt.Sprintf("%s ⚠ %s — the fix is not the cause: gating it on the branch alone and pushing it on its own; GitHub runs no CI on a conflicting PR, and the next run resolves the conflict and re-gates the fix with it (#508)", e.Who, base))
+	return fmt.Errorf("%s: %w", base, ci.ErrPushUnwatched), nil
+}
+
+// touched says which of conflicts the fix changed, for a conflict's narration
+// (#508): the operator reads from it whether the fix or the PR head is the
+// cause. Empty when what the fix changed is unknown.
+func (g *GatedCI) touched(conflicts, fixed []string) string {
+	if fixed == nil {
+		return ""
+	}
+	var mine []string
+	for _, c := range conflicts {
+		if slices.Contains(fixed, c) {
+			mine = append(mine, c)
+		}
+	}
+	if len(mine) == 0 {
+		return fmt.Sprintf(", none of them a file auto-fix %d touched", g.Attempts)
+	}
+	return fmt.Sprintf(" (files auto-fix %d touched: %s)", g.Attempts, strings.Join(mine, ", "))
 }
 
 // accept records the gates killed twice over the fix being accepted as
@@ -601,7 +701,7 @@ const mergeGateTailLines = 200
 // attempt. A docs-only branch is not gated here, as on the branch, and nor is a
 // tree this watch already gated green merged with the same origin/main (#396).
 // A gate killed twice is inconclusive here too, and is returned (#499).
-func (g *GatedCI) mergeGate(label string) ([]string, error) {
+func (g *GatedCI) mergeGate(label string, fixed []string) ([]string, error) {
 	e := g.env
 	if err := e.Host.FetchMain(); err != nil {
 		e.Log.Event(e.Who + " … warning: could not refresh origin/main before gating the fix merged with it: " + err.Error())
@@ -636,7 +736,7 @@ func (g *GatedCI) mergeGate(label string) ([]string, error) {
 		}
 	}()
 	if len(m.Conflicts) > 0 {
-		return nil, fmt.Errorf("auto-fix %d conflicts with %s in %s — not pushing", g.Attempts, gitpkg.BaseRef, strings.Join(m.Conflicts, ", "))
+		return nil, fmt.Errorf("auto-fix %d conflicts with %s in %s%s — not pushing", g.Attempts, gitpkg.BaseRef, strings.Join(m.Conflicts, ", "), g.touched(m.Conflicts, fixed))
 	}
 	e.Log.Event(fmt.Sprintf("%s · gating auto-fix %d merged with %s, as CI checks it (#259)", e.Who, g.Attempts, gitpkg.BaseRef))
 	if !e.provisionIn(m.Path(), "prep-"+strings.TrimPrefix(label, "gate-")+"-merge") {
@@ -682,9 +782,20 @@ func sessionError(outcome session.Outcome, attempt int) error {
 		return ci.ErrSpendingCapActive
 	}
 	if outcome.ExitCode != 0 {
-		return fmt.Errorf("auto-fix session %d exited %d", attempt, outcome.ExitCode)
+		return &sessionExitError{attempt: attempt, outcome: outcome}
 	}
 	return nil
+}
+
+// sessionExitError is an auto-fix session that exited non-zero, its cap kill
+// included. [GatedCI.Fix] still gates what it committed (#518).
+type sessionExitError struct {
+	attempt int
+	outcome session.Outcome
+}
+
+func (e *sessionExitError) Error() string {
+	return fmt.Sprintf("auto-fix session %d exited %d", e.attempt, e.outcome.ExitCode)
 }
 
 // --- cleanup -----------------------------------------------------------------

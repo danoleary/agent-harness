@@ -807,6 +807,27 @@ func TestWatchRefusedOnEveryAttemptPushesNothing(t *testing.T) {
 	}
 }
 
+// #508: a fix accepted over a PR that already conflicts with origin/main is
+// pushed, but GitHub runs no CI on a conflicting PR, so the watch waits for no CI
+// run and polls nothing: it ends with the fix pushed and says why.
+func TestWatchPushesAnUnwatchedFixAndStops(t *testing.T) {
+	unwatched := fmt.Errorf("the PR head already conflicts with origin/main: %w", ErrPushUnwatched)
+	d := &fakeDriver{
+		polls:   []pollResult{{v: Failed, checks: failChecks()}, {v: Failed, checks: failChecks()}},
+		fixErrs: []error{unwatched},
+	}
+	out := WatchAndFix(d, testWatchCfg(), newFakeClock().now)
+	if out.OK {
+		t.Fatalf("an unwatched fix is no green CI, got %+v", out)
+	}
+	if d.fixes != 1 || d.pushes != 1 || d.awaits != 0 || d.pollCalls != 2 {
+		t.Fatalf("fixes=%d pushes=%d awaits=%d polls=%d, want 1/1/0/2: pushed, and CI neither awaited nor polled", d.fixes, d.pushes, d.awaits, d.pollCalls)
+	}
+	if !strings.Contains(out.Reason, "already conflicts with origin/main") || len(out.Failing) == 0 {
+		t.Errorf("the reason says why the fix went unwatched and the failing checks are kept, got %+v", out)
+	}
+}
+
 func TestWatchDefersOnSpendingCapAbort(t *testing.T) {
 	// The auto-fix session died on an active spending cap (BEH-571): it could not
 	// run, so the red is not a code defect or unfixable CI — the cap resets and a

@@ -133,3 +133,45 @@ func TestTrialBaseHoldsMainAloneAndTouchesNothingElse(t *testing.T) {
 		t.Errorf("the trial base's worktree is gone after Remove, stat err = %v", err)
 	}
 }
+
+// MergeConflicts is the merge-tree test a trial merge would end in, with no
+// worktree and no gate: the paths a commit merged with origin/main leaves
+// unmerged, none for a clean merge (#508). It reads any commit, so the branch's
+// tip before a fix can be tested as well as its HEAD.
+func TestMergeConflictsNamesThePathsAMergeWithMainLeavesUnmerged(t *testing.T) {
+	repo := gittest.New(t)
+	wt := repo.Handoff("gh-1")
+	before := repo.Git(wt.Path(), "rev-parse", "HEAD")
+	repo.Commit(wt, "fix.txt", "the fix\n", "the fix")
+	repo.Merge("sibling.txt", "a sibling\n", "a sibling merged")
+	repo.Git(repo.Dir, "fetch", "-q", "origin")
+
+	got, err := wt.MergeConflicts("HEAD", "origin/main")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("a clean merge: MergeConflicts = %v, %v; want none", got, err)
+	}
+
+	repo.Conflict("gh-1")
+	repo.Git(repo.Dir, "fetch", "-q", "origin")
+	for _, rev := range []string{"HEAD", before} {
+		got, err := wt.MergeConflicts(rev, "origin/main")
+		if err != nil {
+			t.Fatalf("MergeConflicts(%s): %v", rev, err)
+		}
+		if want := []string{"gh-1.txt"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("MergeConflicts(%s) = %v, want %v", rev, got, want)
+		}
+	}
+	if !wt.Clean() {
+		t.Error("the merge-tree test leaves the worktree as it was")
+	}
+}
+
+// A commit git cannot read is an error, not a clean merge.
+func TestMergeConflictsOnAnUnknownCommitIsAnError(t *testing.T) {
+	repo := gittest.New(t)
+	wt := repo.Handoff("gh-1")
+	if got, err := wt.MergeConflicts("no-such-commit", "origin/main"); err == nil {
+		t.Errorf("MergeConflicts = %v, want an error for a commit git cannot read", got)
+	}
+}
