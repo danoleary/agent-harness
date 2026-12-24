@@ -332,6 +332,29 @@ func TestCIFixSaysTheCheckAlreadyFailedOnACIRerun(t *testing.T) {
 	}
 }
 
+// #538: a static check's red reproduces locally on every run, so the session is told
+// so with the reason the watch read, and not sent after a timing or environment race
+// — even when a re-run of it was red too.
+func TestCIFixSaysADeterministicFailureReproducesLocallyAndOmitsTheRaceSteer(t *testing.T) {
+	why := "Check, build: make target `check-adr` is a static check"
+	for _, redOnRerun := range []bool{false, true} {
+		p := For(CIFix, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: "feat", WorktreePath: sampleWorktree, CILogs: sampleCILogs, CILogAvailable: true, CIRedOnRerun: redOnRerun, CIDeterministic: why})
+		for _, want := range []string{"This failure is deterministic: " + why, "it reproduces locally", "did not re-run it on CI"} {
+			if !strings.Contains(p, want) {
+				t.Errorf("redOnRerun=%v: ci-fix prompt missing %q", redOnRerun, want)
+			}
+		}
+		for _, race := range []string{"look for a timing or environment race", "already failed on a CI re-run"} {
+			if strings.Contains(p, race) {
+				t.Errorf("redOnRerun=%v: ci-fix prompt for a deterministic red still says %q", redOnRerun, race)
+			}
+		}
+	}
+	if p := For(CIFix, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: "feat", WorktreePath: sampleWorktree, CILogs: sampleCILogs, CILogAvailable: true}); strings.Contains(p, "This failure is deterministic") {
+		t.Error("ci-fix prompt calls the red deterministic without a reason")
+	}
+}
+
 // #518: a session whose cap ran out inside a long verification run lost the fix
 // it had not committed. The harness gates committed work after a cap kill, so
 // the prompt says to commit the fix before the long run, whatever the logs.

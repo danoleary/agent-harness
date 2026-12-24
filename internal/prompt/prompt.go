@@ -214,6 +214,11 @@ type Context struct {
 	// re-ran them on the same commit, so CIFix does not read a sandbox pass as a
 	// one-off (#397).
 	CIRedOnRerun bool
+	// CIDeterministic says why the failing checks are a static check's (a lint, a
+	// formatter, vet, a repo guard such as check-adr), whose red is the same on every
+	// run: the watch skipped the flake re-run, and CIFix is told the failure
+	// reproduces locally instead of being sent after a race (#538). "" otherwise.
+	CIDeterministic string
 
 	// Branch, when set, names the branch the session works on in place of
 	// `<BranchPrefix>/<Slug>`: the PR loop fixes a branch it did not name (ADR-0019).
@@ -1293,6 +1298,11 @@ const commitBeforeVerifySteer = "Commit the fix before any long verification run
 // CI's runner exposes and the sandbox does not.
 const redOnRerunSteer = "This check already failed on a CI re-run of the same commit: the harness re-ran the failed checks once before this session, and they were red again. A pass in the sandbox does not make it a cancelled run, and neither does a missing log — look for a timing or environment race in the failing step (an unawaited goroutine or process, a fixed sleep or short timeout, ordering a slower or more loaded runner breaks, an env var, path or tool the sandbox has and CI lacks) and fix it in the code. Make no commit only if you can name why CI failed twice and why that is not the code's to fix."
 
+// deterministicSteer tells a CI-fix session its red is a static check's (#538).
+// The race steer a second red earns points such a session at the wrong class of
+// cause, so a deterministic red gets this instead, with the reason the watch read.
+const deterministicSteer = "This failure is deterministic: %s, which gives the same answer on every run of the same commit, so the harness did not re-run it on CI and it reproduces locally. Run that target in the worktree, fix what its output names, and re-run it until it passes. It is not a timing or environment race, a flaky spec or a cancelled run."
+
 func ciFix(c Context) string {
 	t, branch, worktreePath := c.Ticket, c.branch(), c.WorktreePath
 	logFraming, job := ciFixLogSteer(branch, defang(c.CILogs), c.CILogAvailable)
@@ -1307,7 +1317,9 @@ func ciFix(c Context) string {
 	lines = append(lines, logFraming...)
 	lines = append(lines, "")
 	lines = append(lines, job...)
-	if c.CIRedOnRerun {
+	if c.CIDeterministic != "" {
+		lines = append(lines, "", fmt.Sprintf(deterministicSteer, defang(c.CIDeterministic)))
+	} else if c.CIRedOnRerun {
 		lines = append(lines, "", redOnRerunSteer)
 	}
 	lines = append(lines,

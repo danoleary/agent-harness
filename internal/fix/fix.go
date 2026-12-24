@@ -553,7 +553,7 @@ func (e Env) CI(t Target) func(ci.FixInput) error {
 		headBefore, _ := wt.HeadSHA()
 		e.Log.Event(fmt.Sprintf("CI red — launching auto-fix session %d (cap %d min active)", attempt, int(e.Cfg.ReviewTimeout.Minutes())))
 		pctx := e.promptContext(t)
-		pctx.CILogs, pctx.CILogAvailable, pctx.CIRedOnRerun = in.Logs, in.LogAvailable, in.RedOnRerun
+		pctx.CILogs, pctx.CILogAvailable, pctx.CIRedOnRerun, pctx.CIDeterministic = in.Logs, in.LogAvailable, in.RedOnRerun, in.Deterministic
 		res := e.Host.Agent(hostio.AgentRun{
 			Label:    fmt.Sprintf("cifix-%d", attempt),
 			Role:     sandbox.RoleCIFix,

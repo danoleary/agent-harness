@@ -78,3 +78,18 @@ func TestACIFixOverARedRerunTellsTheSessionTheCheckFailedTwice(t *testing.T) {
 		}
 	}
 }
+
+// #538: the watch's reason a red is deterministic reaches the CIFix session's
+// prompt, which then says the failure reproduces locally.
+func TestACIFixOverADeterministicRedTellsTheSessionItReproducesLocally(t *testing.T) {
+	e, _ := conflictEnv(t, func(*gittest.Repo, *hostio.Fake) {})
+	h := e.Host.(*hostio.Fake)
+	why := "Check, build: make target `check-adr` is a static check"
+
+	if err := e.CI(Target{Slug: "proj-1"})(ci.FixInput{Logs: "make: *** [Makefile:186: check-adr] Error 1", LogAvailable: true, Deterministic: why}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.Agents[0].Prompt, "This failure is deterministic: "+why) {
+		t.Errorf("prompt does not say the red is deterministic:\n%s", h.Agents[0].Prompt)
+	}
+}

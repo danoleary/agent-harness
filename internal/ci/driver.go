@@ -166,6 +166,9 @@ type FixInput struct {
 	// RedOnRerun says the checks already failed on a CI re-run of the same
 	// commit, so a pass in the sandbox does not make the red a one-off (#397).
 	RedOnRerun bool
+	// Deterministic says why the red is a static check's: the watch skipped the
+	// flake re-run, and the failure reproduces locally (#538). "" when it may not be.
+	Deterministic string
 }
 
 // GhDriver is the production Driver. Host-side `gh` (through internal/proc, per
@@ -384,16 +387,16 @@ func shortSHA(sha string) string {
 }
 
 // Fix fetches the failed-job logs host-side and hands them — plus whether they
-// were actually fetchable, and whether the checks were already red on a re-run —
+// were actually fetchable, and what the watch knows of the red (Red) —
 // to the sandbox session. The failing checks' names are what the poll of the
 // fix's head then waits to see again (#515).
-func (d *GhDriver) Fix(failed []Check, redOnRerun bool) error {
+func (d *GhDriver) Fix(failed []Check, red Red) error {
 	d.expect = nil
 	for _, c := range failed {
 		d.expect = append(d.expect, c.Name)
 	}
 	logs, available := d.fetchFailedLogs(RunIDs(failed))
-	return d.runFix(FixInput{Logs: logs, LogAvailable: available, RedOnRerun: redOnRerun})
+	return d.runFix(FixInput{Logs: logs, LogAvailable: available, RedOnRerun: red.OnRerun, Deterministic: red.Deterministic})
 }
 
 // Narrate writes line to the run log through the injected callback (#397).

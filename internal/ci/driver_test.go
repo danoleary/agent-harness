@@ -104,7 +104,7 @@ func TestFixForwardsLogAvailabilityToRunFix(t *testing.T) {
 		},
 	}
 	failed := []Check{{Name: "build", Bucket: BucketFail, Link: "https://github.com/o/r/actions/runs/83755977095/job/1"}}
-	if err := d.Fix(failed, false); err != nil {
+	if err := d.Fix(failed, Red{}); err != nil {
 		t.Fatalf("Fix: %v", err)
 	}
 	if !called {
@@ -115,10 +115,11 @@ func TestFixForwardsLogAvailabilityToRunFix(t *testing.T) {
 	}
 }
 
-// #397: Fix hands runFix the watch's red-on-rerun flag, which the CIFix prompt
-// turns into "this check already failed twice on CI".
-func TestFixForwardsRedOnRerunToRunFix(t *testing.T) {
-	for _, want := range []bool{true, false} {
+// #397, #538: Fix hands runFix what the watch knows of the red, which the CIFix
+// prompt turns into "this check already failed twice on CI" or "this failure is
+// deterministic".
+func TestFixForwardsTheRedToRunFix(t *testing.T) {
+	for _, want := range []Red{{OnRerun: true}, {}, {Deterministic: "make target `check-adr` is a static check"}} {
 		var got FixInput
 		d := &GhDriver{
 			logTailBytes: defaultLogTailBytes,
@@ -129,8 +130,8 @@ func TestFixForwardsRedOnRerunToRunFix(t *testing.T) {
 		if err := d.Fix(failed, want); err != nil {
 			t.Fatalf("Fix: %v", err)
 		}
-		if got.RedOnRerun != want || !got.LogAvailable {
-			t.Errorf("redOnRerun=%v: runFix got %+v", want, got)
+		if got.RedOnRerun != want.OnRerun || got.Deterministic != want.Deterministic || !got.LogAvailable {
+			t.Errorf("red=%+v: runFix got %+v", want, got)
 		}
 	}
 }
