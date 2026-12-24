@@ -61,6 +61,11 @@ type fakeDriver struct {
 	// fixRedOnRerun is the redOnRerun flag each Fix call got.
 	narrated      []string
 	fixRedOnRerun []bool
+
+	// deterministic is what Deterministic reports (#538), and fixDeterministic is
+	// the Red.Deterministic each Fix call got.
+	deterministic    string
+	fixDeterministic []string
 }
 
 func (d *fakeDriver) Poll() (Verdict, []Check, error) {
@@ -71,12 +76,14 @@ func (d *fakeDriver) Poll() (Verdict, []Check, error) {
 	}
 	return r.v, r.checks, r.err
 }
-func (d *fakeDriver) DiffEmpty() bool     { return d.diffEmpty }
-func (d *fakeDriver) DocsOnly() bool      { return d.docsOnly }
-func (d *fakeDriver) Rerun([]Check) error { d.reruns++; return d.rerunErr }
-func (d *fakeDriver) Fix(_ []Check, redOnRerun bool) error {
+func (d *fakeDriver) DiffEmpty() bool              { return d.diffEmpty }
+func (d *fakeDriver) DocsOnly() bool               { return d.docsOnly }
+func (d *fakeDriver) Rerun([]Check) error          { d.reruns++; return d.rerunErr }
+func (d *fakeDriver) Deterministic([]Check) string { return d.deterministic }
+func (d *fakeDriver) Fix(_ []Check, red Red) error {
 	d.fixes++
-	d.fixRedOnRerun = append(d.fixRedOnRerun, redOnRerun)
+	d.fixRedOnRerun = append(d.fixRedOnRerun, red.OnRerun)
+	d.fixDeterministic = append(d.fixDeterministic, red.Deterministic)
 	if d.clock != nil {
 		d.clock.sleep(d.fixCost)
 	}
@@ -1200,5 +1207,33 @@ func TestWatchUnreachableAfterAFixPushIsUnknownNotRed(t *testing.T) {
 	}
 	if strings.Contains(line, "poll budget") {
 		t.Errorf("narration %q blames the poll budget for an unreachable GitHub", line)
+	}
+}
+
+// #538: a static check's red cannot wash out on a re-run, so the watch skips the
+// flake re-run, narrates why, and tells the first fix the red is deterministic and
+// not that it failed twice. The fix after a pushed one answers a new commit whose
+// log was never read.
+func TestWatchSkipsTheFlakeRerunForADeterministicRed(t *testing.T) {
+	check := Check{Name: "Check, build", Bucket: BucketFail, Link: "https://github.com/o/r/actions/runs/100/job/1"}
+	why := "Check, build: make target `check-adr` is a static check"
+	d := &fakeDriver{
+		polls:         []pollResult{{v: Failed, checks: []Check{check}}, {v: Failed, checks: []Check{check}}, {v: Passed}},
+		deterministic: why,
+		mergeState:    MergeClean,
+	}
+	out := WatchAndFix(d, Config{MaxFixAttempts: 3, Budget: time.Hour}, newFakeClock().now)
+	if !out.OK {
+		t.Fatalf("outcome = %+v, want green after the fixes", out)
+	}
+	if d.reruns != 0 {
+		t.Errorf("re-ran the failed checks %d time(s), want none for a deterministic red", d.reruns)
+	}
+	want := "CI red on a deterministic check (" + why + ") — skipping the flake re-run"
+	if len(d.narrated) != 1 || d.narrated[0] != want {
+		t.Errorf("narrated %q, want just %q", d.narrated, want)
+	}
+	if fmt.Sprint(d.fixRedOnRerun) != "[false false]" || fmt.Sprint(d.fixDeterministic) != fmt.Sprint([]string{why, ""}) {
+		t.Errorf("Fix got redOnRerun %v, deterministic %q; want [false false], [%q \"\"]", d.fixRedOnRerun, d.fixDeterministic, why)
 	}
 }

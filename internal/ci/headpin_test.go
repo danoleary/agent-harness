@@ -122,7 +122,7 @@ type fixRecorder struct {
 
 func (f *fixRecorder) Rerun([]Check) error { return nil }
 
-func (f *fixRecorder) Fix(failed []Check, redOnRerun bool) error {
+func (f *fixRecorder) Fix(failed []Check, _ Red) error {
 	*f.failed = failed
 	return f.GhDriver.runFix(FixInput{})
 }
@@ -195,7 +195,7 @@ func TestPollAfterAFixWaitsForTheChecksItAnswers(t *testing.T) {
 	}
 	d := g.driver(clock, pushedHead)
 	d.runFix = func(FixInput) error { return nil }
-	if err := d.Fix([]Check{{Name: "Check, build", Bucket: BucketFail}}, false); err != nil {
+	if err := d.Fix([]Check{{Name: "Check, build", Bucket: BucketFail}}, Red{}); err != nil {
 		t.Fatal(err)
 	}
 	if v, _, err := d.Poll(); err != nil || v != Failed {

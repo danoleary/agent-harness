@@ -25,10 +25,15 @@ type Driver interface {
 	// Narrate writes one line to the run log, for what the watch did that no
 	// Outcome carries: a red the flake re-run did not wash out (#397).
 	Narrate(line string)
+	// Deterministic reads the failed checks' logs before the flake re-run and says
+	// why the red is a static check's, which gives the same answer on every run, or
+	// "" when it may not be (#538).
+	Deterministic(failed []Check) string
 	// Fix fetches the failed logs and runs a sandboxed Claude session over the
-	// worktree to diagnose + fix + commit locally. redOnRerun says the checks
-	// already failed on a CI re-run of the commit the session answers (#397).
-	Fix(failed []Check, redOnRerun bool) error
+	// worktree to diagnose + fix + commit locally. red says what the watch knows of
+	// the red the session answers: whether it already failed on a CI re-run of the
+	// commit (#397), or is deterministic (#538).
+	Fix(failed []Check, red Red) error
 	// Push pushes the new fix commit to the PR branch (no force, append-only).
 	Push() error
 	// AwaitHeadRun blocks until CI has registered a run whose head commit matches the
@@ -234,6 +239,14 @@ func WatchAndFix(d Driver, cfg Config, now func() time.Time) Outcome {
 		return greenOutcome(d, "CI is green")
 	}
 	failed := FailedChecks(checks)
+
+	// A static check's red is the same on every run of the commit: a re-run can never
+	// wash it out and costs a whole CI round, so the fix session starts on it now
+	// (#538).
+	if why := d.Deterministic(failed); why != "" {
+		d.Narrate("CI red on a deterministic check (" + why + ") — skipping the flake re-run")
+		return fixLoop(d, cfg, now, deadline, failed, Red{Deterministic: why})
+	}
 	rerun := rerunnable(failed)
 
 	// One flake re-run before treating the failure as real — re-running the same
@@ -271,8 +284,22 @@ func WatchAndFix(d Driver, cfg Config, now func() time.Time) Outcome {
 	if redOnRerun {
 		d.Narrate("CI still red after re-running the failed checks (" + flakeNames(twice, nil) + ") — treating as real")
 	}
+	return fixLoop(d, cfg, now, deadline, failed, Red{OnRerun: redOnRerun})
+}
 
-	// Real failure: bounded diagnose + fix + push + re-poll.
+// Red is what the watch knows of the red a fix session answers.
+type Red struct {
+	// OnRerun says the checks already failed on a CI re-run of the same commit
+	// (#397).
+	OnRerun bool
+	// Deterministic says why the red is a static check's, so the watch skipped the
+	// flake re-run and the failure reproduces locally (#538). "" when it may not be.
+	Deterministic string
+}
+
+// fixLoop is the real failure's bounded diagnose + fix + push + re-poll. red is
+// told only to fixes over the commit it was read on.
+func fixLoop(d Driver, cfg Config, now func() time.Time, deadline time.Time, failed []Check, red Red) Outcome {
 	var refused error
 	for attempt := 1; attempt <= cfg.MaxFixAttempts; attempt++ {
 		if !now().Before(deadline) {
@@ -284,7 +311,7 @@ func WatchAndFix(d Driver, cfg Config, now func() time.Time) Outcome {
 		}
 		refused = nil
 		var unwatched error
-		if err := d.Fix(failed, redOnRerun); errors.Is(err, ErrPushUnwatched) {
+		if err := d.Fix(failed, red); errors.Is(err, ErrPushUnwatched) {
 			unwatched = err
 		} else if err != nil {
 			// A fix the harness's own gate already showed is still red is not
@@ -313,8 +340,9 @@ func WatchAndFix(d Driver, cfg Config, now func() time.Time) Outcome {
 		if unwatched != nil {
 			return Outcome{OK: false, Reason: "pushed the auto-fix without watching CI for it: " + unwatched.Error(), Failing: failed}
 		}
-		// The next red is CI on the pushed fix, a commit no re-run touched.
-		redOnRerun = false
+		// The next red is CI on the pushed fix, a commit no re-run touched and no
+		// log was read for.
+		red = Red{}
 		// Don't re-poll until CI has actually started a run for the commit we just
 		// pushed. A fast fix routinely lands before CI re-evaluates; the prior run's
 		// red is still showing, and an immediate re-poll would re-act on that stale
@@ -323,7 +351,7 @@ func WatchAndFix(d Driver, cfg Config, now func() time.Time) Outcome {
 		if err := d.AwaitHeadRun(); err != nil {
 			return ciRerunErrOutcome(err, failed)
 		}
-		v, checks, err = d.Poll()
+		v, checks, err := d.Poll()
 		if err != nil {
 			return handlePollErr(d, err, checks)
 		}

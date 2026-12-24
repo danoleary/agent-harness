@@ -119,7 +119,10 @@ ADR-0093).
 ## What it does to red CI
 
 The loop re-runs the failed checks once, to rule out a flake. If they are still
-red, it runs a CIFix session over the failing logs. Each failed job keeps the
+red, it runs a CIFix session over the failing logs. A red from a static check
+(a lint, a formatter, `vet`, a repo guard such as `check-adr`) is the same on
+every run, so when the failed log shows every failed job is one, the loop skips
+the re-run and tells the session the failure reproduces locally (#538). Each failed job keeps the
 tail of its own log, and the logs open with a list of every failed job and how
 much of each was cut, so a noisy test job cannot push a build job's error out of
 the prompt (#516). The fix must be committed and every Gate must pass before

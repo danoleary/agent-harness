@@ -569,6 +569,10 @@ loop:
                          re-push, await CI re-run, re-check (capped); a genuine CONTENT conflict
                          is left for a human (BEH-570)
   else (red):
+    a static check's red (every failed job's log names a lint, fmt, vet or repo-guard make
+      target, a step named for one, or a guard's own failure text such as the ADR collision)
+      -> no re-run: narrate "CI red on a deterministic check (…) — skipping the flake re-run"
+      and tell the first fix session the failure reproduces locally, not that it is a race (#538)
     one re-run of the failed checks first (flake wash); re-poll
     still red after it -> narrate "CI still red after re-running the failed checks (…)" and tell
       each fix session over that commit the check already failed twice on CI, so a sandbox
