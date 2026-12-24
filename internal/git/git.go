@@ -452,7 +452,7 @@ type RebaseReport struct {
 // is harmlessly overwritten.
 const rebaseBackupRef = "refs/harness/rebase-onto-main"
 
-// maxCherryPickSkips bounds the initially-empty auto-skip loop as a pure safety
+// maxCherryPickSkips bounds the now-empty auto-skip loop as a pure safety
 // backstop (BEH-678). Each `cherry-pick --skip` consumes one commit from the replay
 // todo, so a replay needs at most (commits-ahead) skips — a handful for any harness
 // handoff. The cap only trips in a pathological git state that stops making progress,

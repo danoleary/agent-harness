@@ -95,3 +95,4 @@ catches a duplicate there.
 - [ADR-0085](0085-a-diff-scoped-gate-lists-its-selection-to-the-session.md): A diff-scoped gate lists its selection to the session
 - [ADR-0086](0086-a-resolution-that-touches-a-lockfile-is-installed-before-it-is-gated.md): A resolution that touches a lockfile is installed with post_create before it is gated
 - [ADR-0087](0087-an-umbrella-whose-sub-issues-are-all-done-is-not-dispatched.md): An umbrella whose sub-issues are all done is not dispatched
+- [ADR-0088](0088-a-replay-keeps-the-branchs-empty-handoff-commits.md): A replay keeps the branch's empty handoff commits

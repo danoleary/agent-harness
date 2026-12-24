@@ -309,7 +309,7 @@ func TestRebaseOntoMainReplaysViaResetAndCherryPickNotRebase(t *testing.T) {
 		if strings.Contains(joined, "reset --hard origin/main") {
 			sawReset = true
 		}
-		if strings.Contains(joined, "cherry-pick origin/main..") {
+		if strings.Contains(joined, "cherry-pick --allow-empty origin/main..") {
 			sawCherryPick = true
 			// The replay must NOT carry `--empty=drop` (unsupported before git 2.45).
 			if strings.Contains(joined, "--empty=drop") {
@@ -326,7 +326,7 @@ func TestRebaseOntoMainReplaysViaResetAndCherryPickNotRebase(t *testing.T) {
 		t.Errorf("expected a `reset --hard origin/main` to move the branch onto the fresh base, calls: %v", *calls)
 	}
 	if !sawCherryPick {
-		t.Errorf("expected a `cherry-pick origin/main..<tip>` to replay the feature commits, calls: %v", *calls)
+		t.Errorf("expected a `cherry-pick --allow-empty origin/main..<tip>` to replay the feature commits, calls: %v", *calls)
 	}
 }
 
@@ -340,11 +340,11 @@ func TestRebaseOntoMainCherryPickConflictAbortsAndRestores(t *testing.T) {
 		if strings.Contains(joined, "merge-base --is-ancestor") {
 			return errors.New("not an ancestor")
 		}
-		if strings.Contains(joined, "cherry-pick origin/main..") {
+		if strings.Contains(joined, "cherry-pick --allow-empty origin/main..") {
 			return errors.New("exit status 1: CONFLICT (content)")
 		}
 		// A genuine content conflict halts mid-cherry-pick (CHERRY_PICK_HEAD resolves,
-		// so the default nil above reports "in progress") and — unlike an initially-empty
+		// so the default nil above reports "in progress") and — unlike a now-empty
 		// halt — leaves UNMERGED index entries. That unmerged signal is what makes the
 		// harness abort rather than auto-skip (BEH-678).
 		if strings.Contains(joined, "diff --quiet --diff-filter=U") {
@@ -382,23 +382,22 @@ func TestRebaseOntoMainCherryPickConflictAbortsAndRestores(t *testing.T) {
 	}
 }
 
-// BEH-678: a bare `cherry-pick` HALTS on any empty commit with exit 1 ("the previous
-// cherry-pick is now empty") — both a commit that BECOMES empty on replay (BEH-622)
-// and a commit that was INITIALLY empty (an `--allow-empty` handoff commit with a zero
-// net diff — the d0177234b case). Neither is a content conflict — escalating one to a
-// sandboxed conflict-resolution session (BEH-581) burns a whole session on an empty
-// commit. rebaseOntoMain must recognise the halt has NO unmerged paths (clean index)
-// and `cherry-pick --skip` it inline, then report RebaseClean, matching an ideal `git
-// rebase`'s drop of an empty commit.
-func TestRebaseOntoMainSkipsInitiallyEmptyCommitInline(t *testing.T) {
+// BEH-678: the replay's cherry-pick HALTS on a commit that BECOMES empty on replay
+// (BEH-622) with exit 1 ("the previous cherry-pick is now empty"). It is not a content
+// conflict — escalating one to a sandboxed conflict-resolution session (BEH-581) burns
+// a whole session on an empty commit. rebaseOntoMain must recognise the halt has NO
+// unmerged paths (clean index) and `cherry-pick --skip` it inline, then report
+// RebaseClean, matching an ideal `git rebase`'s drop of an empty commit. A commit that
+// was INITIALLY empty, a handoff, never halts: `--allow-empty` keeps it (#512).
+func TestRebaseOntoMainSkipsNowEmptyCommitInline(t *testing.T) {
 	skipped := false
 	run, calls := recordingRunner(func(args []string) error {
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, "merge-base --is-ancestor") {
 			return errors.New("not an ancestor")
 		}
-		// The replay halts on the initially-empty commit.
-		if strings.Contains(joined, "cherry-pick origin/main..") {
+		// The replay halts on the now-empty commit.
+		if strings.Contains(joined, "cherry-pick --allow-empty origin/main..") {
 			return errors.New("exit status 1: the previous cherry-pick is now empty")
 		}
 		// A cherry-pick is in progress until the empty commit is skipped; afterwards the
@@ -420,7 +419,7 @@ func TestRebaseOntoMainSkipsInitiallyEmptyCommitInline(t *testing.T) {
 		return nil
 	})
 	if res := fakeWorktree("beh-618", replayRunners(run)).Rebase(); res != RebaseClean {
-		t.Fatalf("res = %v, want RebaseClean — an initially-empty commit must be auto-skipped inline, not escalated as a conflict (BEH-678)", res)
+		t.Fatalf("res = %v, want RebaseClean — a now-empty commit must be auto-skipped inline, not escalated as a conflict (BEH-678)", res)
 	}
 	var sawSkip, sawAbort bool
 	for _, c := range *calls {
@@ -433,10 +432,10 @@ func TestRebaseOntoMainSkipsInitiallyEmptyCommitInline(t *testing.T) {
 		}
 	}
 	if !sawSkip {
-		t.Errorf("an initially-empty commit must be dropped via `cherry-pick --skip`, calls: %v", *calls)
+		t.Errorf("a now-empty commit must be dropped via `cherry-pick --skip`, calls: %v", *calls)
 	}
 	if sawAbort {
-		t.Errorf("an initially-empty commit is not a conflict — must NOT `cherry-pick --abort`, calls: %v", *calls)
+		t.Errorf("a now-empty commit is not a conflict — must NOT `cherry-pick --abort`, calls: %v", *calls)
 	}
 }
 
@@ -453,7 +452,7 @@ func TestRebaseOntoMainCherryPickErrorWithoutPickInProgressFails(t *testing.T) {
 		if strings.Contains(joined, "merge-base --is-ancestor") {
 			return errors.New("not an ancestor")
 		}
-		if strings.Contains(joined, "cherry-pick origin/main..") {
+		if strings.Contains(joined, "cherry-pick --allow-empty origin/main..") {
 			return errors.New("exit status 128: bad revision")
 		}
 		// No cherry-pick is in progress after the failure — CHERRY_PICK_HEAD never resolves.
@@ -672,16 +671,14 @@ func TestRebaseOntoMainDropsRedundantCommit(t *testing.T) {
 	}
 }
 
-// BEH-678: the real-git companion to the scripted TestRebaseOntoMainSkipsInitially-
-// EmptyCommitInline. A bare cherry-pick HALTS on a commit that was INITIALLY empty (an
-// `--allow-empty` handoff commit with a zero net diff — the d0177234b case) with "the
-// previous cherry-pick is now empty", just as it does on a becomes-empty commit
-// (BEH-622). rebaseOntoMain must auto-skip it inline and land a clean replay, not
-// misread it as a content conflict and burn a sandboxed session.
-// feat gets a real commit AND an --allow-empty commit so the test proves the empty one
-// is dropped while the real one is preserved — pinned against real git, not a fake, so
-// a wrong flag or a git-semantics surprise can't slip through.
-func TestRebaseOntoMainSkipsInitiallyEmptyCommitAgainstRealGit(t *testing.T) {
+// #512: replays the incident's branch: a content commit, the empty
+// handoff commit that described it, and the empty handoff a resumed verify-only
+// session added on top. An initially-empty commit is a handoff, empty by design: its
+// message is what the review and the PR read. The replay keeps it (`cherry-pick
+// --allow-empty`) rather than skipping it as BEH-678 did, which shipped the branch
+// with the handoff text that described the change gone. Pinned against real git, not
+// a fake, so a wrong flag or a git-semantics surprise can't slip through.
+func TestRebaseOntoMainKeepsInitiallyEmptyHandoffCommitsAgainstRealGit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
@@ -698,20 +695,21 @@ func TestRebaseOntoMainSkipsInitiallyEmptyCommitAgainstRealGit(t *testing.T) {
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	const slug = "beh-678-real"
+	const slug = "gh-512-real"
+	const handoff = "Keep the handoff on replay (#512)\n\nSeams: internal/git"
+	const resumeHandoff = "#512: already fixed on branch, no new change\n\nSeams: none"
 	git("init", "-q", "-b", "main")
 	git("config", "user.email", "t@example.com")
 	git("config", "user.name", "Test")
 	write("feat.txt", "base\n")
 	git("add", "-A")
 	git("commit", "-q", "-m", "base")
-	// feat branch makes a real commit, then an INITIALLY-empty --allow-empty commit
-	// (zero net diff — the shape a superseded ticket's documentation handoff leaves).
 	git("checkout", "-q", "-b", branchName(slug))
 	write("feat.txt", "feat change\n")
 	git("add", "-A")
 	git("commit", "-q", "-m", "feat keep")
-	git("commit", "-q", "--allow-empty", "-m", "docs: superseded handoff (empty)")
+	git("commit", "-q", "--allow-empty", "-m", handoff)
+	git("commit", "-q", "--allow-empty", "-m", resumeHandoff)
 	// main advances by an unrelated file; origin/main tracks that tip.
 	git("checkout", "-q", "main")
 	write("unrelated.txt", "main-only\n")
@@ -721,28 +719,31 @@ func TestRebaseOntoMainSkipsInitiallyEmptyCommitAgainstRealGit(t *testing.T) {
 	git("checkout", "-q", branchName(slug))
 
 	if res := realWorktree(repo, repo, slug).Rebase(); res != RebaseClean {
-		t.Fatalf("res = %v, want RebaseClean — an initially-empty commit must be auto-skipped inline, not misread as a conflict (BEH-678)", res)
+		t.Fatalf("res = %v, want RebaseClean — an initially-empty handoff commit is not a content conflict", res)
 	}
 	if !realWorktree(repo, repo, slug).Clean() {
-		t.Fatal("worktree should be clean after the initially-empty commit was skipped")
+		t.Fatal("worktree should be clean after the replay")
 	}
-	// The real commit survived: feat.txt carries feat's change.
 	feat, err := os.ReadFile(filepath.Join(repo, "feat.txt"))
 	if err != nil || string(feat) != "feat change\n" {
 		t.Fatalf("feat.txt = %q (err %v), want %q — the real commit must be preserved", string(feat), err, "feat change\n")
 	}
-	// The branch sits on top of main: it carries main's unrelated file.
 	if _, err := os.Stat(filepath.Join(repo, "unrelated.txt")); err != nil {
 		t.Fatalf("rebased branch should contain main's commit (unrelated.txt), stat err = %v", err)
 	}
-	// Exactly ONE commit replayed on top of origin/main — the initially-empty one was
-	// dropped (not kept), matching an ideal rebase's drop of an empty commit.
-	out, err := exec.Command("git", "-C", repo, "rev-list", "--count", "origin/main..HEAD").Output()
+	out, err := exec.Command("git", "-C", repo, "log", "--reverse", "--format=%B%x00", "origin/main..HEAD").Output()
 	if err != nil {
-		t.Fatalf("count replayed commits: %v", err)
+		t.Fatalf("read replayed messages: %v", err)
 	}
-	if got := strings.TrimSpace(string(out)); got != "1" {
-		t.Fatalf("replayed commit count = %s, want 1 (the initially-empty commit must be dropped, the real one kept)", got)
+	var got []string
+	for _, m := range strings.Split(string(out), "\x00") {
+		if m = strings.TrimSpace(m); m != "" {
+			got = append(got, m)
+		}
+	}
+	want := []string{"feat keep", handoff, resumeHandoff}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("replayed messages = %q, want %q — every handoff commit must survive the replay with its own message", got, want)
 	}
 }
 

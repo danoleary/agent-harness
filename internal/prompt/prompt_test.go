@@ -431,6 +431,25 @@ func TestImplementResumedBranchSteersToVerifyExistingCommits(t *testing.T) {
 	}
 }
 
+// #512: a resumed verify-only session wrote its handoff about itself ("already
+// fixed, no new change") and cited the earlier commit by short SHA; a replay then
+// kept that message and dropped the SHA it named. The resumed handoff must restate
+// what the branch does, keep the verification in a section of its own, and name no
+// commit by SHA.
+func TestImplementResumedBranchHandoffRestatesTheBranchsChange(t *testing.T) {
+	p := bResumed(t, sample, "beh-362")
+
+	for _, want := range []string{
+		"restate what the branch does",
+		"verification in a separate section",
+		"Do not cite a commit by its SHA",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("resumed-branch prompt lacks %q", want)
+		}
+	}
+}
+
 // The resumed-branch prompt must keep every cross-cutting steer the standard tdd
 // prompt carries — off the tracker, findings left to the retrospective, and the bash-quirk
 // workaround — so swapping it in never silently drops a guard.

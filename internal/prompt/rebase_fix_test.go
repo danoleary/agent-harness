@@ -144,6 +144,27 @@ func TestRebaseFixSteersEmptyCommitSkip(t *testing.T) {
 	}
 }
 
+// #512: the replay skipped both empty handoff commits as redundant, then amended
+// the one content commit with the resumed session's "no new change" message. An
+// initially-empty commit is a handoff and is kept (`--allow-empty`), the now-empty
+// skip is for a commit main made redundant only, and every replayed commit keeps
+// its own message.
+func TestRebaseFixKeepsEmptyHandoffCommitsAndTheirMessages(t *testing.T) {
+	p := For(RebaseFix, Context{Ticket: sample, Slug: "beh-362", BranchPrefix: "feat", WorktreePath: sampleWorktree})
+
+	for _, want := range []string{
+		"git cherry-pick --allow-empty origin/main.._premerge",
+		"An empty commit on the branch whose message is a handoff",
+		"is NOT redundant",
+		"Every replayed commit keeps its own message",
+		"never reword a commit with another commit's message",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("replay prompt lacks %q", want)
+		}
+	}
+}
+
 // ADR-0019: the PR loop fixes a branch it did not name — a human's opt-in branch
 // carries no harness prefix — so an explicit Branch replaces `<prefix>/<slug>` in
 // both fix prompts.
@@ -168,7 +189,7 @@ func TestRebaseFixMergeVariantKeepsHistory(t *testing.T) {
 	if !strings.Contains(p, "git merge --no-ff origin/main") {
 		t.Error("merge variant must tell the agent to merge origin/main into the branch")
 	}
-	if strings.Contains(p, "git reset --hard origin/main") || strings.Contains(p, "cherry-pick origin/main..") {
+	if strings.Contains(p, "git reset --hard origin/main") || strings.Contains(p, "cherry-pick --allow-empty origin/main..") {
 		t.Error("merge variant must not carry the replay recipe that rewrites history")
 	}
 	if !regexp.MustCompile(`(?i)must NOT be rewritten`).MatchString(p) {
@@ -284,9 +305,9 @@ func TestRebaseFixFoldsAnADRRenumberIntoTheCommitThatAddedIt(t *testing.T) {
 		"INSIDE the commit that added it, never in a new commit on top",
 		"git diff --name-only --diff-filter=A origin/main..._premerge -- docs/adr/",
 		"git log --format=%H --diff-filter=A origin/main.._premerge -- 'docs/adr/*-<slug>.md'",
-		"git cherry-pick origin/main..<adding commit>",
+		"git cherry-pick --allow-empty origin/main..<adding commit>",
 		"git commit --amend --no-edit",
-		"git cherry-pick <adding commit>.._premerge",
+		"git cherry-pick --allow-empty <adding commit>.._premerge",
 		"only renumbered that ADR",
 		"After ANY replay, whether or not you renumbered",
 		"every line of the ADR index names a file that exists",
