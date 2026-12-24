@@ -16,6 +16,8 @@ type MergeStatus struct {
 	// MergeStateStatus is the finer state: CLEAN / DIRTY / BEHIND / BLOCKED /
 	// UNSTABLE / HAS_HOOKS / DRAFT / UNKNOWN. DIRTY is the conflict-with-base case.
 	MergeStateStatus string `json:"mergeStateStatus"`
+	// HeadRefOid is the PR head commit GitHub computed the two fields for.
+	HeadRefOid string `json:"headRefOid"`
 }
 
 // ParseMergeStatus decodes the single JSON object `gh pr view --json
@@ -58,7 +60,8 @@ const (
 )
 
 // mergeJSONFields is the `gh pr view --json` field set the merge-state poll reads.
-const mergeJSONFields = "mergeable,mergeStateStatus"
+// headRefOid pins the verdict to the commit it is for (#515).
+const mergeJSONFields = "mergeable,mergeStateStatus,headRefOid"
 
 // interpretMergeOutput turns a `gh pr view --json mergeable,mergeStateStatus`
 // invocation into a verdict. A parseable stdout wins regardless of exit code
@@ -76,6 +79,16 @@ func interpretMergeOutput(stdout, stderr []byte, runErr error) (MergeVerdict, er
 		return MergeUnknown, fmt.Errorf("gh pr view failed: %w", runErr)
 	}
 	return MergeUnknown, fmt.Errorf("gh pr view returned no parseable JSON: %q", strings.TrimSpace(string(stdout)))
+}
+
+// interpretMergeOutputAt is interpretMergeOutput pinned to head: a verdict GitHub
+// computed for any other PR head is the head before a push, not yet replaced, so
+// it reads as MergeUnknown and the poll waits (#515).
+func interpretMergeOutputAt(head string, stdout, stderr []byte, runErr error) (MergeVerdict, error) {
+	if s, err := ParseMergeStatus(stdout); err == nil && s.HeadRefOid != head {
+		return MergeUnknown, nil
+	}
+	return interpretMergeOutput(stdout, stderr, runErr)
 }
 
 // pollMergeState re-runs fetch until the merge verdict settles (Clean or

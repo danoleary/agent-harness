@@ -48,6 +48,13 @@ var errPollTransient = errors.New("CI checks poll got no answer from GitHub (net
 // poll fault rather than a red CI (#383).
 var errGhMissing = errors.New("the gh CLI is not on the harness PATH")
 
+// errHeadNotReady marks a checks poll that read GitHub before it had caught up
+// with the pushed head: the PR still points at the commit before the push, whose
+// checks and mergeability say nothing about the pushed one, or a check the push
+// answers has not registered on the new head yet. The poller treats it as pending,
+// never as the verdict it read (#515).
+var errHeadNotReady = errors.New("GitHub has not caught up with the pushed head yet")
+
 // transientSignatures are lower-cased fragments of gh's stderr that mark a network
 // failure (#194) or a GitHub server fault (#471) rather than an answer about CI.
 // There is no bare "timeout": gh echoes the branch name in a not-found error, and
@@ -195,6 +202,15 @@ type GhDriver struct {
 	// and error. Injected so the poll's classification and retry are testable
 	// against scripted gh output without shelling out.
 	runChecks func() (stdout, stderr []byte, err error)
+	// viewPR runs `gh pr view <branch> --json <fields>`: the PR's head commit, and
+	// its mergeability. Injected like runChecks (#515).
+	viewPR func(fields string) (stdout, stderr []byte, err error)
+	// localHead resolves the branch's local HEAD, the commit last pushed, which
+	// every read of the PR is pinned to (#515). Nil reads it with git (branchHead).
+	localHead func() (string, error)
+	// expect names the checks the last fix session answered. A green on the fix's
+	// head counts only once each of them is back on it (#515).
+	expect []string
 
 	// fetchRunLog fetches one failing run's log (`gh run view <id> --log-failed`).
 	// Injected so the log-availability logic is unit-testable without shelling out.
@@ -238,6 +254,9 @@ func NewGhDriver(herdPath, branch string, cfg Config, ghTimeout time.Duration, r
 	d.runChecks = func() ([]byte, []byte, error) {
 		return proc.OutputInDir(d.ghTimeout, d.herdPath, "gh", "pr", "checks", d.branch, "--json", checksJSONFields)
 	}
+	d.viewPR = func(fields string) ([]byte, []byte, error) {
+		return proc.OutputInDir(d.ghTimeout, d.herdPath, "gh", "pr", "view", d.branch, "--json", fields)
+	}
 	d.fetchRunLog = func(id string) ([]byte, error) {
 		stdout, _, err := proc.OutputInDir(d.ghTimeout, d.herdPath, "gh", "run", "view", id, "--log-failed")
 		return stdout, err
@@ -250,11 +269,14 @@ func NewGhDriver(herdPath, branch string, cfg Config, ghTimeout time.Duration, r
 }
 
 // Poll runs `gh pr checks <branch> --json …` until the checks reach a terminal
-// verdict or the poll budget is spent. If no check has registered by the end of the
-// no-checks grace, it asks `gh run list --branch <branch> --commit <head>` whether
-// Actions started any run for the head; none means no workflow applies (#101).
+// verdict or the poll budget is spent. Each read is pinned to the branch's local
+// HEAD, the commit last pushed: until `gh pr view` shows the PR at that commit, gh
+// answers for the head before the push, and the poll keeps waiting (#515). If no
+// check has registered by the end of the no-checks grace, it asks `gh run list
+// --branch <branch> --commit <head>` whether Actions started any run for the head;
+// none means no workflow applies (#101).
 func (d *GhDriver) Poll() (Verdict, []Check, error) {
-	fetch := func() ([]Check, error) {
+	read := func() ([]Check, error) {
 		checks, err := interpretChecksOutput(d.runChecks())
 		if !isAuthRefusal(err) {
 			return checks, err
@@ -266,8 +288,21 @@ func (d *GhDriver) Poll() (Verdict, []Check, error) {
 		d.sleep(d.pollCfg.interval)
 		return interpretChecksOutput(d.runChecks())
 	}
+	fetch := func() ([]Check, error) {
+		if err := d.atPushedHead(); err != nil {
+			return nil, err
+		}
+		checks, err := read()
+		if err != nil {
+			return checks, err
+		}
+		if missing := missingChecks(checks, d.expect); len(missing) > 0 && Classify(checks) != Failed {
+			return checks, fmt.Errorf("%w: %s not registered on it yet", errHeadNotReady, strings.Join(missing, ", "))
+		}
+		return checks, nil
+	}
 	headRuns := func() (string, bool, error) {
-		head, err := d.branchHead()
+		head, err := d.head()
 		if err != nil {
 			return "", false, err
 		}
@@ -298,10 +333,62 @@ func (d *GhDriver) Rerun(failed []Check) error {
 	return nil
 }
 
+// atPushedHead reports, as errHeadNotReady, a PR whose head on GitHub is not yet
+// the branch's local HEAD, the commit last pushed (#515).
+func (d *GhDriver) atPushedHead() error {
+	local, err := d.head()
+	if err != nil {
+		return err
+	}
+	remote, err := interpretPRHead(d.viewPR(prHeadJSONField))
+	if err != nil {
+		return err
+	}
+	if remote != local {
+		return fmt.Errorf("%w: the PR is still at %s, not the pushed %s", errHeadNotReady, shortSHA(remote), shortSHA(local))
+	}
+	return nil
+}
+
+// head is the branch's local HEAD, the commit every read of the PR is pinned to.
+func (d *GhDriver) head() (string, error) {
+	if d.localHead != nil {
+		return d.localHead()
+	}
+	return d.branchHead()
+}
+
+// missingChecks returns the expected check names checks does not carry.
+func missingChecks(checks []Check, expect []string) []string {
+	have := map[string]bool{}
+	for _, c := range checks {
+		have[c.Name] = true
+	}
+	var missing []string
+	for _, name := range expect {
+		if !have[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
 // Fix fetches the failed-job logs host-side and hands them — plus whether they
 // were actually fetchable, and whether the checks were already red on a re-run —
-// to the sandbox session.
+// to the sandbox session. The failing checks' names are what the poll of the
+// fix's head then waits to see again (#515).
 func (d *GhDriver) Fix(failed []Check, redOnRerun bool) error {
+	d.expect = nil
+	for _, c := range failed {
+		d.expect = append(d.expect, c.Name)
+	}
 	logs, available := d.fetchFailedLogs(RunIDs(failed))
 	return d.runFix(FixInput{Logs: logs, LogAvailable: available, RedOnRerun: redOnRerun})
 }
@@ -336,7 +423,7 @@ func (d *GhDriver) DocsOnly() bool { return d.docsOnly() }
 // CI re-evaluates (BEH-493). The branch ref + objects live in the shared .git visible
 // from the main checkout, so both reads run against herdPath, never inside a worktree.
 func (d *GhDriver) AwaitHeadRun() error {
-	head, err := d.branchHead()
+	head, err := d.head()
 	if err != nil {
 		return err
 	}
@@ -364,15 +451,21 @@ func (d *GhDriver) branchHead() (string, error) {
 	return strings.TrimSpace(string(stdout)), nil
 }
 
-// MergeState polls `gh pr view <branch> --json mergeable,mergeStateStatus` until
-// GitHub's async mergeability computation settles, returning the verdict. UNKNOWN
-// is retried within the poll budget (not treated as terminal); a persistently
-// UNKNOWN window returns MergeUnknown so the watch degrades rather than blocking
-// a green PR (BEH-484).
+// MergeState polls `gh pr view <branch> --json mergeable,mergeStateStatus,headRefOid`
+// until GitHub's async mergeability computation settles, returning the verdict.
+// UNKNOWN is retried within the poll budget (not treated as terminal); a
+// persistently UNKNOWN window returns MergeUnknown so the watch degrades rather
+// than blocking a green PR (BEH-484). A verdict for a head other than the branch's
+// local HEAD, the commit last pushed, is GitHub not yet caught up with the push,
+// so it reads as UNKNOWN too (#515).
 func (d *GhDriver) MergeState() (MergeVerdict, error) {
+	local, err := d.head()
+	if err != nil {
+		return MergeUnknown, err
+	}
 	fetch := func() (MergeVerdict, error) {
-		stdout, stderr, err := proc.OutputInDir(d.ghTimeout, d.herdPath, "gh", "pr", "view", d.branch, "--json", mergeJSONFields)
-		return interpretMergeOutput(stdout, stderr, err)
+		stdout, stderr, err := d.viewPR(mergeJSONFields)
+		return interpretMergeOutputAt(local, stdout, stderr, err)
 	}
 	return pollMergeState(fetch, d.pollCfg, d.sleep, d.now)
 }
@@ -413,6 +506,10 @@ func (d *GhDriver) fetchFailedLogs(runIDs []string) (string, bool) {
 // when stdout has no usable JSON (a real gh failure — auth, bad branch).
 func interpretChecksOutput(stdout, stderr []byte, runErr error) ([]Check, error) {
 	if checks, err := ParseChecks(stdout); err == nil {
+		// An empty list is a head nothing has registered on yet, not a green one.
+		if len(checks) == 0 {
+			return nil, errNoChecksYet
+		}
 		return checks, nil
 	}
 	if runErr != nil {

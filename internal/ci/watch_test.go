@@ -991,8 +991,12 @@ func newGhPollDriver(runChecks func() ([]byte, []byte, error)) ghPollDriver {
 		gh: &GhDriver{
 			pollCfg:   pollConfig{interval: 30 * time.Second, budget: 15 * time.Minute},
 			runChecks: runChecks,
-			sleep:     clock.sleep,
-			now:       clock.now,
+			localHead: func() (string, error) { return "c0ffee", nil },
+			viewPR: func(string) ([]byte, []byte, error) {
+				return []byte(`{"headRefOid":"c0ffee"}`), nil, nil
+			},
+			sleep: clock.sleep,
+			now:   clock.now,
 		},
 	}
 }
@@ -1170,5 +1174,31 @@ func TestWatchPendingNarrationNamesTheBudgetUsed(t *testing.T) {
 	}
 	if strings.Contains(line, "did not go green") {
 		t.Errorf("narration %q reads as a red CI", line)
+	}
+}
+
+// #517: GitHub stayed unreachable while the watch confirmed CI re-ran for a pushed
+// fix. CI never failed and its result was never read, so the outcome is CI state
+// unknown, for the next poll to re-read, not a red CI.
+func TestWatchUnreachableAfterAFixPushIsUnknownNotRed(t *testing.T) {
+	d := &fakeDriver{
+		polls: []pollResult{
+			{v: Failed, checks: failChecks()},
+			{v: Failed, checks: failChecks()},
+		},
+		awaitErr: fmt.Errorf("%w: gh run list: %s", errPollTransient, runListReadTimeout),
+	}
+	out := WatchAndFix(d, testWatchCfg(), newFakeClock().now)
+	if out.OK || !out.Pending || !out.Unreachable {
+		t.Fatalf("outcome = %+v, want a not-OK Pending, Unreachable outcome", out)
+	}
+	line := PendingNarration(out)
+	for _, want := range []string{"CI state unknown", "not a red CI", "operation timed out"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("narration %q does not contain %q", line, want)
+		}
+	}
+	if strings.Contains(line, "poll budget") {
+		t.Errorf("narration %q blames the poll budget for an unreachable GitHub", line)
 	}
 }

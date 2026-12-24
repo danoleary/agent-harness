@@ -163,7 +163,11 @@ does not wait for CI after that push. A CI-fix session that exits non-zero, its
 time cap included, after it committed over a clean tree still has its commits
 gated, and pushed if they pass (#508, #518, ADR-0089). After a push,
 the loop watches CI until it passes or fails, then runs the retrospective over the
-session transcripts. While a run is in its worktree, `.claude/worktrees/pr-<n>`,
+session transcripts. The watch reads CI and mergeability only for the commit it
+pushed: until GitHub moves the PR to that commit, it waits rather than report the
+old head's green or conflict. If GitHub cannot be reached while the watch confirms
+CI re-ran for a pushed fix, the run logs `⧗ CI state unknown (not a red CI)`, and
+the next poll reads that commit's CI before it starts a fix session (ADR-0095). While a run is in its worktree, `.claude/worktrees/pr-<n>`,
 the worktree is locked (`git worktree list` shows it `locked`). A
 `git worktree remove`, yours or a prune script's, is refused until the
 retrospective has exited and the run removes the worktree itself (ADR-0076).

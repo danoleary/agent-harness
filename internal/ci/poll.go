@@ -120,6 +120,10 @@ func poll(fetch func() ([]Check, error), headRuns func() (string, bool, error), 
 	// sawChecks latches once gh reports any check set: from then on the run exists and
 	// the normal poll path owns it, so the no-checks grace can never fire (#101).
 	sawChecks := false
+	// graceFrom is when GitHub first answered for the pushed head: the no-checks
+	// grace is Actions' time to register runs for that head, so the wait for GitHub
+	// to move the PR to it never counts toward it (#515).
+	graceFrom := start
 	// hardDeadline caps the adaptive extension (BEH-685). The soft budget is only
 	// overridden while a real gate is still in flight, and never past this ceiling, so a
 	// genuinely-hung required gate can extend the wait but can never make the poll run
@@ -179,11 +183,19 @@ func poll(fetch func() ([]Check, error), headRuns func() (string, bool, error), 
 			// than burn the budget and report a timeout on a PR with nothing to fail.
 			// A registered run is a cold start, and an unreadable run list is doubt;
 			// both keep waiting (#101).
-			if !sawChecks && headRuns != nil && cfg.noChecksGrace > 0 && !now().Before(start.Add(cfg.noChecksGrace)) {
+			if !sawChecks && headRuns != nil && cfg.noChecksGrace > 0 && !now().Before(graceFrom.Add(cfg.noChecksGrace)) {
 				if sha, registered, probeErr := headRuns(); probeErr == nil && !registered {
 					return Passed, nil, fmt.Errorf("%w (no checks registered for %s)", ErrNoCIApplies, sha)
 				}
 			}
+		case errors.Is(err, errHeadNotReady):
+			// GitHub answered for the head before the push, or for a pushed head a
+			// check the push answers has not registered on yet. Neither is the pushed
+			// head's verdict: keep waiting, and keep only the pushed head's own checks
+			// for a timeout to report (#515). It is no "no checks yet" either, so the
+			// no-checks grace never passes a PR on it: its clock starts once GitHub
+			// has caught up.
+			graceFrom = now()
 		default:
 			return Pending, nil, err
 		}

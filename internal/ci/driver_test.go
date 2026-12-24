@@ -346,6 +346,12 @@ func TestPollStopsAtOnceWhenGhIsNotOnPath(t *testing.T) {
 		pollCfg: pollConfig{interval: 30 * time.Second, budget: 16 * time.Minute, noChecksGrace: 2 * time.Minute},
 		sleep:   func(time.Duration) { slept++ },
 		now:     clock.now,
+		// The PR head read is the poll's first gh call (#515).
+		localHead: func() (string, error) { return "c0ffee", nil },
+		viewPR: func(string) ([]byte, []byte, error) {
+			calls++
+			return nil, nil, missing
+		},
 		runChecks: func() ([]byte, []byte, error) {
 			calls++
 			return nil, nil, missing

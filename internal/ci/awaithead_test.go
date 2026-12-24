@@ -107,3 +107,47 @@ func TestInterpretRunHeadSurfacesGhFailure(t *testing.T) {
 		t.Fatalf("error should surface gh stderr, got %q", err.Error())
 	}
 }
+
+// runListReadTimeout is the #517 incident's error: one `gh run list` after the fix
+// was pushed timed out reading GitHub's answer.
+const runListReadTimeout = `Get "https://api.github.com/repos/o/r/actions/runs?branch=feat%2Fgh-1&per_page=1": read tcp 192.168.1.20:52144->140.82.112.6:443: read: operation timed out`
+
+func TestInterpretRunHeadFlagsATransportErrorTransient(t *testing.T) {
+	_, err := interpretRunHead(nil, []byte(runListReadTimeout), errors.New("exit status 1"))
+	if !errors.Is(err, errPollTransient) {
+		t.Fatalf("err = %v, want errPollTransient", err)
+	}
+}
+
+// #517, replayed: one run-list read after the push timed out, and the next would
+// have answered. The wait must ride it out instead of ending the watch.
+func TestAwaitHeadRunRetriesATransportError(t *testing.T) {
+	clock := newFakeClock()
+	calls := 0
+	ciHead := func() (string, error) {
+		calls++
+		if calls == 1 {
+			return interpretRunHead(nil, []byte(runListReadTimeout), errors.New("exit status 1"))
+		}
+		return "newsha", nil
+	}
+	if err := awaitHeadRun("newsha", ciHead, testPollCfg(), clock.sleep, clock.now); err != nil {
+		t.Fatalf("awaitHeadRun: %v, want nil after one retried timeout", err)
+	}
+}
+
+func TestAwaitHeadRunSurfacesTransportErrorsAfterTooManyInARow(t *testing.T) {
+	clock := newFakeClock()
+	calls := 0
+	ciHead := func() (string, error) {
+		calls++
+		return interpretRunHead(nil, []byte(runListReadTimeout), errors.New("exit status 1"))
+	}
+	err := awaitHeadRun("newsha", ciHead, testPollCfg(), clock.sleep, clock.now)
+	if !errors.Is(err, errPollTransient) {
+		t.Fatalf("err = %v, want errPollTransient", err)
+	}
+	if calls != maxTransientPolls {
+		t.Fatalf("read %d times, want %d", calls, maxTransientPolls)
+	}
+}
