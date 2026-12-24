@@ -219,7 +219,8 @@ type Context struct {
 	// which ignores the merge drivers .gitattributes sets (#403).
 	Conflicted []string
 	// Gates are the Consumer's host-side gates, in order. RebaseFix names them so
-	// the session can find the formatter whose check one of them runs (#473).
+	// the session can find the formatter whose check one of them runs (#473);
+	// Implement and Review hand on each one's list command (#496).
 	Gates []Gate
 
 	// Alerts are the open Dependabot alerts on one package that a SecurityFix
@@ -228,7 +229,9 @@ type Context struct {
 }
 
 // Gate is one of the Consumer's named host-side gates, as a prompt names it.
-type Gate struct{ Name, Command string }
+// ListCommand, when set, prints the test files Command will select from the
+// diff; the Implement and Review envelopes hand it to the session (#496).
+type Gate struct{ Name, Command, ListCommand string }
 
 // branch is the branch the session's worktree is on: the override, else the
 // canonical `<BranchPrefix>/<Slug>`.
@@ -539,6 +542,7 @@ func implement(c Context) string {
 		priorResolvedSection(c.PriorResolved),
 		openQuestionsSection(c.Ticket.OpenQuestions()),
 		adrNumberSection(c.Ticket.ADRFiles()),
+		gateSelectionSection(c.Gates),
 		"---",
 		tddFooter(c.Ticket.Identifier, c.Tracker, c.BranchPrefix, c.Slug),
 	)
@@ -1044,6 +1048,7 @@ func review(c Context) string {
 		unhandedSection(c.Unhanded),
 		redGateSection(c.RedGate),
 		resolutionSection(c.Resolution),
+		gateSelectionSection(c.Gates),
 		"---",
 		reviewContractFooter(c.Tracker, c.branch()),
 	)
@@ -1264,6 +1269,25 @@ func withFixBody(c Context, lines []string) string {
 // nothing it was not about to learn. The touched packages' build and tests stay:
 // they are the fast check that the hand-merged hunks compile.
 const leaveFullGateToHost = "After resolving, compile and run the tests of the packages you touched, format the resolved tree, and stop there. Do NOT run the project's full gate command: the harness runs it host-side on the resulting HEAD right after you stop and blocks the push if it is red, so running it here only pays the same gate twice."
+
+// gateSelectionSection hands an Implement or Review session the list command of
+// each gate that sets one (#496, ADR-0085). herd's unit gate runs only the tests
+// the diff reaches, which took in a test file in a sibling directory that
+// imports the changed module. The project body bans the changed-scope run in the
+// sandbox and asks for a narrow pattern per changed module, so the session never
+// ran that file, and the host gate went red after review and cost a re-launch.
+// Listing the selection is cheap, so the session runs the same files the host
+// will. Empty when no gate sets a list command.
+func gateSelectionSection(gates []Gate) string {
+	var parts []string
+	for _, g := range gates {
+		if g.ListCommand == "" {
+			continue
+		}
+		parts = append(parts, "Gate `"+g.Name+"` runs only the tests your diff reaches, and that can include a test file in another directory that imports a module you changed. `"+g.ListCommand+"` prints the test files the host's run of it will select, without running them. Before you stop, and after your last change if you make one, run it and add every file it lists to the narrow test run you make for the modules you changed, even where the project's instructions say to run only those modules' tests. The host runs the gate after you stop, and a listed file you did not run is first seen red there, after review.")
+	}
+	return strings.Join(parts, "\n\n")
+}
 
 // formatResolution makes formatting the resolved tree a step a conflict-resolution
 // session never skips (#473). A hand-merged or regex-replaced hunk rarely matches

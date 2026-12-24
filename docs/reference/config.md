@@ -48,6 +48,7 @@ host-side, in the sandbox image, before the harness pushes and opens the PR.
 | `skip_when_only` | list of repo-relative glob paths | no |
 | `cache_isolate` | list of worktree-relative directories | no |
 | `base_command` | shell command, run as `bash -c` | no |
+| `list_command` | shell command, run by the session in the sandbox | no |
 
 ```toml
 [[gates]]
@@ -120,6 +121,23 @@ landed since then. A diff-scoped gate with no `base_command`, or on the first
 base the harness gates, is logged `skipped: vacuous on base` and is not counted
 as passed. A gate that passes there but reports it ran zero tests is logged as
 vacuous too (ADR-0082). Every other run of the gate uses `command`.
+
+`list_command` is for a gate that selects its tests from the diff, as
+`base_command` is. It prints the test files `command` will select, without
+running them, and it must be cheap. The harness does not run it. The
+implementation and review prompts name it, and tell the session to run it before
+it stops and to add every file it lists to the narrow test run it makes for the
+modules it changed. That holds even where the project body says to run only
+those modules' tests. Without it, a test in another directory that imports a
+changed module is first run by the host gate after review, and a red there costs
+a review re-launch (#496, ADR-0085):
+
+```toml
+[[gates]]
+name = "unit"
+command = "pnpm test:unit:changed"
+list_command = "pnpm test:unit:changed --list"
+```
 
 A red gate whose log shows an environment failure (the test browser closing, a
 test timeout, a Vite re-optimise and reload, a memory kill, a download failure)
