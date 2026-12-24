@@ -678,8 +678,8 @@ func interpretChecksOutput(stdout, stderr []byte, runErr error) ([]Check, error)
 }
 
 // truncateLogs keeps at most the last `limit` bytes of s (where CI failures
-// surface), from the first line start within them, prefixed with a marker noting the head was dropped. Short logs pass through
-// unchanged.
+// surface), from the first line start within them, prefixed with a marker noting
+// the head was dropped. Short logs pass through unchanged.
 func truncateLogs(s string, limit int) string {
 	if len(s) <= limit {
 		return s
@@ -695,6 +695,9 @@ func tailAtLine(s string, limit int) string {
 		return s
 	}
 	tail := s[len(s)-limit:]
+	if s[len(s)-limit-1] == '\n' {
+		return tail
+	}
 	if i := strings.IndexByte(tail, '\n'); i >= 0 && i+1 < len(tail) {
 		tail = tail[i+1:]
 	}

@@ -480,3 +480,28 @@ func TestFetchFailedLogsSharesBudgetBetweenNoisyJobs(t *testing.T) {
 		t.Errorf("logs are %d bytes, want the two jobs to share the %d-byte budget", len(logs), defaultLogTailBytes)
 	}
 }
+
+// A cut job's section holds exactly the tail its header and the job list count:
+// a tail that already opens on a whole line is not trimmed by a further line.
+func TestFetchFailedLogsCutJobKeepsTheBytesItReports(t *testing.T) {
+	log := strings.Repeat("unit\tRun tests\tok\n", 50) + "unit\tRun tests\tFAIL here\n"
+	d := &GhDriver{
+		logTailBytes: 200,
+		fetchRunLog:  func(string) ([]byte, error) { return []byte(log), nil },
+	}
+	logs, _ := d.fetchFailedLogs([]string{"1"})
+	var kept, total int
+	_, section, _ := strings.Cut(logs, "----- unit: ")
+	if _, err := fmt.Sscanf(section, "last %d of %d bytes", &kept, &total); err != nil {
+		t.Fatalf("no cut header for the unit job: %v\n%s", err, logs)
+	}
+	if want := log[len(log)-kept:]; !strings.Contains(logs, fmt.Sprintf("%d earlier bytes %s …]\n%s", total-kept, TruncationWord, want)) {
+		t.Fatalf("section does not hold the last %d of %d bytes it reports:\n%s", kept, total, logs)
+	}
+}
+
+func TestTailAtLineKeepsALineStartingAtTheCut(t *testing.T) {
+	if got := tailAtLine("aaa\nbbb\nccc\n", 8); got != "bbb\nccc\n" {
+		t.Fatalf("tailAtLine dropped a whole line at the cut: %q", got)
+	}
+}
