@@ -787,6 +787,10 @@ pipeline (one PR, worktree .claude/worktrees/pr-<n> on the PR's head branch):
         the branch's paths there; no base_command, or 0 tests ran -> inconclusive
       yes -> BaseRed: nothing pushed, void marker takes the attempt back, the loop
         holds on that base (ADR-0039); the run that recorded the red files base-gates-red
+    no -> is the PR's pre-merge head red on that gate by itself?               // #523, ADR-0096
+      gate only that gate over the head alone (headgate), same scope as the re-gate
+      yes -> the PR was red before the merge: push the resolution, save nothing
+      (a saved resolution's red re-gate is compared with the head the same way)
     resolved but the gates red -> save the tip as refs/harness/resolved/pr-<n>/<head>  // #252
       the next run at <head>, origin/main still in that tip -> re-gate + push it, no session
       origin/main moved past it -> replay its commits onto origin/main host-side  // #479, ADR-0077

@@ -1101,6 +1101,11 @@ type Conflict struct {
 	// onto an older origin/main, whose replay onto origin/main as it stands
 	// stopped (#479). The session is told to reuse its hunks.
 	Prior *prompt.PriorResolution
+	// Head, when set, is the PR's head before the merge or rebase: a red re-gate
+	// whose failing Gate fails there too, alone, is the PR's own red, not the
+	// resolution's (#523). The review stage's own branch passed its gates, so it
+	// sets none.
+	Head string
 }
 
 // ConflictResult is how a conflict resolution ended. OK authorises the push.
@@ -1121,6 +1126,11 @@ type ConflictResult struct {
 	// origin/main alone too (#250): the base is red, not the branch, so the caller
 	// holds the work until main moves rather than count the failure against it.
 	BaseRed *BaseRed
+	// HeadRed, when set, marks a red re-gate whose failing Gate fails at the PR's
+	// pre-merge head too (#523): the PR was red before the merge, and the
+	// resolution adds no red of that Gate, so OK still authorises the push and the
+	// PR's CI is left to judge the red it already had.
+	HeadRed *HeadRed
 	// Overlaps is what a replay's session reported the branch duplicates of what
 	// origin/main added underneath it and left in place (#255). It never holds the
 	// push: the caller carries it into the PR body.
@@ -1174,6 +1184,18 @@ type BaseRed struct {
 	Recorded bool
 	Gate     GateResult
 }
+
+// HeadRed is the PR's head before the merge failing, alone, the Gate the
+// resolved branch's re-gate failed (#523).
+type HeadRed struct {
+	// SHA is the pre-merge head, and Gate its red run of that Gate.
+	SHA  string
+	Gate GateResult
+}
+
+// headGateStep labels the container that gates the PR's pre-merge head alone
+// after a red re-gate (#523).
+const headGateStep = "headgate"
 
 // baseGateStep labels the containers that gate origin/main alone after a red
 // re-gate, and baseConfirmStep their re-run over a red base (#189). They are the
@@ -1284,6 +1306,10 @@ func (e Env) regate(c Conflict, before string, overlaps []Overlap) ConflictResul
 			reason := fmt.Sprintf("post-resolution gate %q is red (exit %d), and origin/main %s fails it too with nothing of the branch on it", gate.FailedGate, gate.Outcome.ExitCode, shortSHA(base.SHA))
 			e.Log.Event(e.Who + " ⏸ " + reason + " — base is red, not the branch; nothing pushed (#250)")
 			return ConflictResult{Resolved: true, Reason: reason, Gate: gate, BaseRed: base, Overlaps: overlaps}
+		}
+		if head := e.RedHead(gate, c.Head); head != nil && wt.Clean() {
+			e.Log.Event(fmt.Sprintf("%s ⚑ PR head red before merge, resolution not at fault: post-resolution gate %q is red (exit %d), and the PR's pre-merge head %s fails it too alone — pushing the resolution; the PR's CI judges the red it already had (#523)", e.Who, gate.FailedGate, gate.Outcome.ExitCode, shortSHA(head.SHA)))
+			return ConflictResult{OK: true, Resolved: true, Gate: gate, HeadRed: head, Overlaps: overlaps}
 		}
 	}
 	if !gate.Green() || !wt.Clean() {
@@ -1482,6 +1508,57 @@ func (e Env) redBase(regate GateResult) *BaseRed {
 		return nil
 	}
 	return &BaseRed{SHA: sha, Verdict: v, Recorded: true, Gate: res}
+}
+
+// RedHead reports whether head, the PR's head before the merge or rebase,
+// fails alone the Gate regate, a red re-gate over its resolution, failed (#523).
+// The red-base check compares origin/main only, and a PR red on its own changes
+// fails every re-gate of every resolution of its conflict. Only the failed Gate
+// runs, over head checked out alone and provisioned, with the same scope as the
+// re-gate: as configured, which a diff-scoped gate scopes by head's own diff
+// against origin/main, or, for a gate with a base_command, that command over the
+// paths the resolved branch's diff touches, the targets the re-gate selected.
+// The comparison is by Gate, not by test. Nil means the red stays the
+// resolution's: no head, head passes that Gate, its red there was
+// environmental, or head could not be checked out or provisioned.
+func (e Env) RedHead(regate GateResult, head string) *HeadRed {
+	if head == "" || regate.FailedGate == "" || regate.Environmental() {
+		return nil
+	}
+	failed := e.gateNamed(regate.FailedGate)
+	if failed.Name == "" {
+		return nil
+	}
+	wt := e.Host.Worktree()
+	if diffScoped(failed) && failed.BaseCommand != "" {
+		if paths, err := wt.DiffPaths(); err == nil && len(paths) > 0 {
+			failed.Command = expandPaths(failed.BaseCommand, paths)
+		}
+	}
+	e.Log.Event(fmt.Sprintf("%s · gating the PR's pre-merge head %s alone on gate %q, to tell a red resolution from a PR already red before the merge (#523)", e.Who, shortSHA(head), failed.Name))
+	b, err := wt.TrialBase(head)
+	if err != nil {
+		e.Log.Event(fmt.Sprintf("%s … warning: could not check out the PR's pre-merge head %s alone to gate it (%v) — the red re-gate stays the resolution's", e.Who, shortSHA(head), err))
+		return nil
+	}
+	defer func() {
+		if err := b.Remove(); err != nil {
+			e.Log.Event(fmt.Sprintf("%s … warning: could not remove the trial head at %s: %v", e.Who, b.Path(), err))
+		}
+	}()
+	if !e.provisionIn(b.Path(), "prep-"+headGateStep).OK {
+		return nil
+	}
+	res := e.gatesIn(b.Path(), []config.Gate{failed}, headGateStep, nil)
+	switch {
+	case res.Green():
+		e.Log.Event(fmt.Sprintf("%s · the PR's pre-merge head %s passes gate %q — the red re-gate is the resolution's (#523)", e.Who, shortSHA(head), failed.Name))
+		return nil
+	case res.Environmental():
+		e.Log.Event(fmt.Sprintf("%s ⚠ gate %q failed environmentally on the PR's pre-merge head %s (exit %d) — that says nothing about the head; the red re-gate stays the resolution's", e.Who, failed.Name, shortSHA(head), res.Outcome.ExitCode))
+		return nil
+	}
+	return &HeadRed{SHA: head, Gate: res}
 }
 
 // OnBase is e with the gate list origin/main's config.toml declares now

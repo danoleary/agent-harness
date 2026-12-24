@@ -94,6 +94,12 @@ since, the loop first replays the saved resolution onto it, then gates and pushe
 it with no session. If that replay conflicts too, the session is given the saved
 resolution to reuse. The run log always says whether a saved resolution was found
 and what became of it (#479, ADR-0077).
+A re-gate that is red where the base is not is compared with the PR's own head
+from before the merge: the loop gates that head alone on the Gate that failed.
+If the head fails it too, the PR was red before the merge, so the loop pushes
+the resolution, saves nothing, and logs `PR head red before merge, resolution not
+at fault`. Your CI and the CI watch then deal with the red the PR already had
+(#523, ADR-0096).
 The session is told your Gates and runs the auto-fixing counterpart of your
 format check over the resolved tree before it stops, so a hand-merged hunk does
 not fail the re-gate on formatting alone (#473). If your format check runs inside

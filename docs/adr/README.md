@@ -103,3 +103,4 @@ catches a duplicate there.
 - [ADR-0093](0093-a-headless-session-never-ends-its-turn-on-a-background-run.md): A headless session never ends its turn on a background run, and a resolution whose run was killed is unverified
 - [ADR-0094](0094-a-gate-that-never-ran-is-no-verdict-and-a-rebased-branch-runs-mains-gates.md): A gate that never ran is no verdict, and a rebased branch runs main's gates
 - [ADR-0095](0095-every-ci-watch-read-is-pinned-to-the-pushed-head.md): Every CI watch read is pinned to the pushed head
+- [ADR-0096](0096-a-red-re-gate-the-pr-head-already-had-does-not-hold-a-conflict-resolution.md): A red re-gate the PR head already had does not hold a conflict resolution
