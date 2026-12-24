@@ -168,6 +168,11 @@ func TestShouldRetryREST(t *testing.T) {
 		{"client timeout wrapped in url.Error", "GET", 0, timeoutURL, true},
 		{"connection reset", "GET", 0, &net.OpError{Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}}, true},
 		{"connection refused", "GET", 0, &net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}}, true},
+		{"no route to host (#495)", "GET", 0, incidentNoRoute(), true},
+		{"network unreachable", "GET", 0, &net.OpError{Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: syscall.ENETUNREACH}}, true},
+		{"any other dial failure", "GET", 0, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("socket: too many open files")}, true},
+		{"broken pipe writing the request", "GET", 0, &net.OpError{Op: "write", Net: "tcp", Err: &os.SyscallError{Syscall: "write", Err: syscall.EPIPE}}, true},
+		{"POST dial failure", "POST", 0, incidentNoRoute(), false},
 		{"dns failure", "GET", 0, &url.Error{Op: "Get", URL: githubAPIBase, Err: &net.DNSError{Err: "no such host", Name: "api.github.com"}}, true},
 		{"eof", "GET", 0, &url.Error{Op: "Get", URL: githubAPIBase, Err: io.EOF}, true},
 		{"unexpected eof reading the body", "GET", 0, io.ErrUnexpectedEOF, true},
@@ -194,5 +199,65 @@ func TestShouldRetryREST(t *testing.T) {
 				t.Errorf("shouldRetryREST(%s, %d, %v) = %v, want %v", c.method, c.status, c.err, got, c.want)
 			}
 		})
+	}
+}
+
+// incidentNoRoute is the error the #495 run hit on its review-stage ticket read:
+// the dial to api.github.com failed with `connect: no route to host`.
+func incidentNoRoute() error {
+	return &url.Error{Op: "Get", URL: githubAPIBase + "/repos/danoleary/agent-harness/issues/495", Err: &net.OpError{
+		Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("140.82.112.6"), Port: 443},
+		Err: &os.SyscallError{Syscall: "connect", Err: syscall.EHOSTUNREACH},
+	}}
+}
+
+// The #495 incident: the review stage's ticket fetch failed to dial GitHub
+// (`no route to host`) and the stage failed hard, leaving a green handoff
+// unreviewed for a day. A dial failure on the first request costs a retry: the
+// fetch proceeds and returns the ticket.
+func TestFetchTicketProceedsAfterADialErrorOnTheFirstRequest(t *testing.T) {
+	tr, calls, slept := scripted(t,
+		reply{err: incidentNoRoute()},
+		reply{status: 200, body: `{"number":495,"title":"A transient network error on the tracker fetch","body":"no task list"}`},
+	)
+	got, err := NewClient(tr, "danoleary", "agent-harness", Options{}).FetchTicket("#495")
+	if err != nil {
+		t.Fatalf("FetchTicket = %v, want it to succeed after the dial error is retried", err)
+	}
+	if got.Identifier != "#495" {
+		t.Errorf("ticket = %+v, want #495", got)
+	}
+	if *calls != 2 {
+		t.Errorf("requests = %d, want 2 (the dial error, then one retry)", *calls)
+	}
+	if len(*slept) != 1 {
+		t.Errorf("backoffs = %v, want one pause before the retry", *slept)
+	}
+}
+
+// The backoff doubles, and a network that stays down is given about half a
+// minute in all to come back before the call fails (#495): the #444 schedule
+// (1 s, 2 s) gave up inside three seconds.
+func TestTransportBacksOffExponentiallyOverAboutHalfAMinute(t *testing.T) {
+	replies := make([]reply, maxRESTAttempts)
+	for i := range replies {
+		replies[i] = reply{err: incidentNoRoute()}
+	}
+	tr, calls, slept := scripted(t, replies...)
+	if _, err := tr("GET", "/user", nil); err == nil {
+		t.Fatal("GET = nil error, want the last dial error once the retries run out")
+	}
+	if *calls != maxRESTAttempts {
+		t.Errorf("requests = %d, want %d", *calls, maxRESTAttempts)
+	}
+	var total time.Duration
+	for i, d := range *slept {
+		if i > 0 && d != 2*(*slept)[i-1] {
+			t.Errorf("backoffs = %v, want each pause double the last", *slept)
+		}
+		total += d
+	}
+	if total < 15*time.Second || total > 45*time.Second {
+		t.Errorf("total backoff = %v (%v), want about 30 s", total, *slept)
 	}
 }

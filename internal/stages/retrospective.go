@@ -70,7 +70,7 @@ func Retrospective(h hostio.Host, cfg config.Config, log *runlog.Logger, args Ar
 	// findings anyway, and the transcripts stay under the ticket's logs for the
 	// next run's retrospective.
 	_, t, err := f.fetch()
-	if unreachable(err) {
+	if Unreachable(err) {
 		log.Event(fmt.Sprintf("retrospective ⏸ deferred %s — the tracker is unreachable (%v); no session launched, and the transcripts stay for the next run's retrospective (#486)", args.Identifier, err))
 		return Result{OK: true}
 	}
@@ -284,10 +284,12 @@ func RetrospectiveOver(h hostio.Host, cfg config.Config, log *runlog.Logger, sub
 	return Result{OK: true}
 }
 
-// unreachable reports whether err is a request that never got an answer: a DNS
+// Unreachable reports whether err is a request that never got an answer: a DNS
 // lookup, a dial or a timeout failed under it (#486). An error the remote
-// answered with (a 404, a rejected token) is not one.
-func unreachable(err error) bool {
+// answered with (a 404, a rejected token) is not one. The pipeline reads it on a
+// review's hard error too, to end the slice before a retrospective that would
+// make the same tracker read (#495).
+func Unreachable(err error) bool {
 	var dns *net.DNSError
 	var op *net.OpError
 	var nerr net.Error

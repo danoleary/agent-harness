@@ -109,7 +109,10 @@ func withGreenBase(impl Stage, retro func(greenBase string) stages.Result) (Stag
 //   - or skipped it because a commit on main already names it: no session ran
 //     there either (#331);
 //   - or hit the spending cap: a retrospective launched into the same cap dies
-//     the same way (#407, ADR-0067).
+//     the same way (#407, ADR-0067);
+//   - and except when review failed hard on a tracker it never reached: the
+//     retrospective would make the same read with no review transcript to mine
+//     (#495, ADR-0079).
 //
 // It returns the slice's folded [stages.Result] (not a bare exit code) so the
 // autonomous loop can read the run's Disposition — did the ticket ship, was it
@@ -191,6 +194,15 @@ func Run(d Deps) stages.Result {
 		}
 		if review.Disposition == stages.Interrupted {
 			return interrupted(d.Log, "review", review)
+		}
+		// A review whose hard error never reached the tracker (a dial, DNS or
+		// timeout failure that outlasted the transport's retries) ends the slice:
+		// the retrospective's first step is the same tracker read, and there is no
+		// review transcript yet for it to mine (#495). The next run's review and
+		// retrospective find the transcripts under the ticket's logs.
+		if review.Err != nil && stages.Unreachable(review.Err) {
+			d.Log.Event("pipeline ⏸ review never reached the tracker — skipping the retrospective, which needs the same tracker read; the next run's retrospective mines this run's transcripts (#495)")
+			return stages.Result{Disposition: fold(impl, review)}
 		}
 	} else if impl.Disposition == stages.ResolvedOnMain {
 		// The session found the ticket already fixed on main and stopped without

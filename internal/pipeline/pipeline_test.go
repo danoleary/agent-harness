@@ -2,8 +2,12 @@ package pipeline
 
 import (
 	"errors"
+	"net"
+	"net/url"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -237,6 +241,55 @@ func TestRunNarratesHowToRerunAReviewThatFailedHard(t *testing.T) {
 	}
 	if !r.saw("agent-harness review 444") {
 		t.Errorf("expected the narration to name `agent-harness review 444`; events = %v", r.events)
+	}
+}
+
+// #495: review's ticket fetch never reached the tracker (`no route to host`) and
+// failed hard. The retrospective started in the same second and failed the same
+// way: it needs the same tracker read, and there is no review transcript yet for
+// it to mine. A review that failed hard on an unreachable tracker ends the slice,
+// so the next run's review and retrospective find the transcripts.
+func TestRunSkipsTheRetrospectiveAfterAReviewThatNeverReachedTheTracker(t *testing.T) {
+	noRoute := &url.Error{Op: "Get", URL: "https://api.github.com/repos/danoleary/agent-harness/issues/495", Err: &net.OpError{
+		Op: "dial", Net: "tcp", Err: &os.SyscallError{Syscall: "connect", Err: syscall.EHOSTUNREACH},
+	}}
+	r := &recorder{}
+	out := Run(Deps{
+		Ticket:         "#495",
+		FetchMain:      func() error { return nil },
+		Implementation: r.stage("impl", stages.Result{OK: true}),
+		Review:         r.stage("review", stages.Result{Err: noRoute}),
+		Retrospective:  r.stage("retro", stages.Result{OK: true}),
+		Log:            r,
+	})
+	if want := []string{"impl", "review"}; !reflect.DeepEqual(r.order, want) {
+		t.Errorf("stage order = %v, want %v (no retrospective after an unreachable tracker)", r.order, want)
+	}
+	if !r.saw("skipping the retrospective") {
+		t.Errorf("expected the skipped retrospective narrated; events = %v", r.events)
+	}
+	if !r.saw("agent-harness review #495") {
+		t.Errorf("expected the review re-run hint still narrated; events = %v", r.events)
+	}
+	if out.OK || out.Disposition != stages.NoPR {
+		t.Errorf("result = %+v, want a failed NoPR slice", out)
+	}
+}
+
+// A review hard error that the tracker answered (a rejected token) is not the
+// network: the retrospective still runs, as it does after any failed slice.
+func TestRunStillRunsTheRetrospectiveAfterAReviewHardErrorTheTrackerAnswered(t *testing.T) {
+	r := &recorder{}
+	Run(Deps{
+		Ticket:         "#495",
+		FetchMain:      func() error { return nil },
+		Implementation: r.stage("impl", stages.Result{OK: true}),
+		Review:         r.stage("review", stages.Result{Err: errors.New("GitHub HTTP 401: Bad credentials")}),
+		Retrospective:  r.stage("retro", stages.Result{OK: true}),
+		Log:            r,
+	})
+	if want := []string{"impl", "review", "retro"}; !reflect.DeepEqual(r.order, want) {
+		t.Errorf("stage order = %v, want %v", r.order, want)
 	}
 }
 
