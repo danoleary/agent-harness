@@ -1307,9 +1307,12 @@ func (e Env) regate(c Conflict, before string, overlaps []Overlap) ConflictResul
 			e.Log.Event(e.Who + " ⏸ " + reason + " — base is red, not the branch; nothing pushed (#250)")
 			return ConflictResult{Resolved: true, Reason: reason, Gate: gate, BaseRed: base, Overlaps: overlaps}
 		}
-		if head := e.RedHead(gate, c.Head); head != nil && wt.Clean() {
-			e.Log.Event(fmt.Sprintf("%s ⚑ PR head red before merge, resolution not at fault: post-resolution gate %q is red (exit %d), and the PR's pre-merge head %s fails it too alone — pushing the resolution; the PR's CI judges the red it already had (#523)", e.Who, gate.FailedGate, gate.Outcome.ExitCode, shortSHA(head.SHA)))
-			return ConflictResult{OK: true, Resolved: true, Gate: gate, HeadRed: head, Overlaps: overlaps}
+		// A dirty tree holds the push whatever the head says: gate no head for it.
+		if wt.Clean() {
+			if head := e.RedHead(gate, c.Head); head != nil {
+				e.Log.Event(fmt.Sprintf("%s ⚑ PR head red before merge, resolution not at fault: post-resolution gate %q is red (exit %d), and the PR's pre-merge head %s fails it too alone — pushing the resolution; the PR's CI judges the red it already had (#523)", e.Who, gate.FailedGate, gate.Outcome.ExitCode, shortSHA(head.SHA)))
+				return ConflictResult{OK: true, Resolved: true, Gate: gate, HeadRed: head, Overlaps: overlaps}
+			}
 		}
 	}
 	if !gate.Green() || !wt.Clean() {

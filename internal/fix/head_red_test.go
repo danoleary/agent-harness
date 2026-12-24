@@ -1,6 +1,8 @@
 package fix
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -173,5 +175,29 @@ func TestRedHeadComparesARedGateWithThePRHead(t *testing.T) {
 	}
 	if e.RedHead(GateResult{Outcome: dataTestRed, FailedGate: "unit"}, "") != nil {
 		t.Error("RedHead with no head must answer nil")
+	}
+}
+
+// A resolution that left the worktree dirty is held whatever the PR head says,
+// so its head is not gated: that run would cost a provision and a Gate for a
+// verdict nothing reads.
+func TestARedReGateOverADirtyWorktreeGatesNoHead(t *testing.T) {
+	e, h := redBaseEnv(t, func(hostio.ShellRun) session.Outcome { return dataTestRed })
+	e.Cfg.Gates = []config.Gate{unitChangedGate}
+	wt := h.Worktree()
+	head, _ := wt.HeadSHA()
+
+	res := e.ResolveConflict(Conflict{Strategy: Merge, Head: head, Regate: func(e Env) GateResult {
+		if err := os.WriteFile(filepath.Join(wt.Path(), "stray.txt"), []byte("left behind\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return e.ResolutionGates("gate")
+	}})
+
+	if res.OK || res.HeadRed != nil {
+		t.Fatalf("a dirty resolution must not be cleared to push, got %+v", res)
+	}
+	if runs := headRuns(h); len(runs) != 0 {
+		t.Errorf("gated the PR head for a resolution its dirty tree holds anyway: %+v", runs)
 	}
 }
