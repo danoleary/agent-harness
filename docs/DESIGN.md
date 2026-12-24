@@ -392,6 +392,12 @@ loop:
     names the session/gate-runner shell/PATH difference. Any red logs the gate's stderr tail (#46) and,
     with it, its step log's path and last lines: a guard that reports on stdout leaves stderr only
     make's `Error 1` (#176).
+  a gate that never ran — docker could not start it (exit 125), its branch image failed to build, or
+    the shell could not find (127) or execute (126) its command — is infra, never a test failure: it is
+    not re-run, records no red base, and holds the push without blaming the branch (#507, #509,
+    ADR-0094). A re-gate after a rebase onto origin/main, a base gate of origin/main alone and a CI
+    fix's merge gate run the gate list origin/main's config.toml declares now, not the one the run
+    loaded at its start.
   if review has NO verdict but exited CLEANLY (code 0, not an OOM/cap-abort) over a clean,
      gate-green worktree (BEH-624): the diff is byte-identical and already verified — the review
      just stopped a turn short of printing its verdict. Re-launch the review session in-stage,
@@ -1464,7 +1470,9 @@ toolchain could never turn its own gate green. The worktree's Dockerfile must
 differ both from the checkout's and from the branch's merge-base with
 `origin/main`, so a branch that is only behind a Dockerfile change on main runs in
 the checkout image (ADR-0054). The agent sessions still run in the
-checkout's image.
+checkout's image. A branch image that fails to build stops the run at
+`post_create`, before any session, and its docker output is kept as a step log
+(ADR-0094).
 
 ### Generalized toolchain cache
 

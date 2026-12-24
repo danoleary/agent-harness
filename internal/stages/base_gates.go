@@ -48,7 +48,8 @@ type baseCheck struct {
 // A Gate that failed environmentally — OOM-killed or unable to launch through its
 // retries, killed at its cap, or never run because Corepack could not download
 // the package manager on its run and its re-run (#470) — says nothing about the base, so it records
-// nothing and the ticket dispatches.
+// nothing and the ticket dispatches. So does one that never ran: docker could not
+// start it, or its command was not found (#509).
 //
 // The repair ticket a red base files (its base-gates-red finding key) is gated
 // too, but never held: it is the one change that turns main green. Its base may
@@ -125,6 +126,10 @@ func checkBase(h hostio.Host, cfg config.Config, log *runlog.Logger, t ticket.Ti
 	// what main changed since the last green base, or is skipped as vacuous (#497).
 	base := env.UntouchedBase(verdicts.LastGreen())
 	res := env.RunOver(base.Gates, baseGateStep)
+	if res.NeverRan() {
+		log.Event(fmt.Sprintf("⚠ base gate %q never ran (exit %d): %s — that says nothing about the base; dispatching (#509)", res.FailedGate, res.Outcome.ExitCode, res.Infra))
+		return baseCheck{}
+	}
 	if res.Environmental() {
 		log.Event(fmt.Sprintf("⚠ base gate %q failed environmentally (exit %d: an OOM-kill, a failed launch, its cap or a failed package-manager download) — that says nothing about the base; dispatching", res.FailedGate, res.Outcome.ExitCode))
 		return baseCheck{}

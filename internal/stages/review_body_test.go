@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -344,6 +345,39 @@ func TestReviewResolvesAPrePushConflictThenRegatesAndPushes(t *testing.T) {
 	}
 }
 
+// #509, replayed: the run loaded its gates, check and storybook, and the branch
+// passed both. Its pre-push rebase then met a main that had removed the
+// storybook gate and deleted its script. The re-gate over the rebased branch runs
+// origin/main's gates as they are now, so the removed gate does not run, cannot
+// exit 127, and the reviewed branch ships.
+func TestReviewRegatesARebasedBranchWithTheGatesOriginMainHasNow(t *testing.T) {
+	h, repo := handedOff(t, "PROJ-509")
+	cfg := stageCfg()
+	cfg.ProjectPath = repo.Dir
+	cfg.Gates = []config.Gate{{Name: "check", Command: "pnpm run check"}, {Name: "storybook", Command: "scripts/check-storybook.sh"}}
+	repo.Merge(".agent-harness/config.toml", "image = \"consumer:latest\"\n\n[tracker]\nkind = \"github\"\nrepo = \"acme/consumer\"\nready_label = \"ready\"\nblocked_label = \"blocked\"\n\n[[gates]]\nname = \"check\"\ncommand = \"pnpm run check\"\n", "retire the storybook gate")
+	repo.Conflict("proj-509")
+	resolvesConflicts(h, repo)
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Label == gateStep+"-postrebase-storybook" {
+			return session.Outcome{ExitCode: 127, StderrTail: "bash: line 1: scripts/check-storybook.sh: No such file or directory"}
+		}
+		return session.Outcome{}
+	}
+	log := stageLog(t, "PROJ-509")
+
+	res := Review(h, cfg, log, Args{Identifier: "PROJ-509"})
+
+	if !res.OK {
+		t.Fatalf("a rebased branch green on origin/main's gates ships, got %+v", res)
+	}
+	for _, l := range shellLabels(h.Shells) {
+		if l == gateStep+"-postrebase-storybook" {
+			t.Errorf("shell runs = %v: the re-gate ran the gate origin/main removed", shellLabels(h.Shells))
+		}
+	}
+}
+
 // #472: the re-gate over a resolved conflict was SIGKILLed on its run and on its
 // re-run. Nothing ships, and the tracker breadcrumb says the gate was killed
 // twice, likely for memory, rather than that the rebased branch failed its gate.
@@ -492,6 +526,46 @@ func TestReviewReviewsWhatTheConflictResolutionWroteBeyondTheConflict(t *testing
 		if !strings.Contains(body, want) {
 			t.Errorf("PR body lacks %q, so its reader cannot tell what was written after review:\n%s", want, body)
 		}
+	}
+}
+
+// #509: a fix the scoped review of a resolution commits is gated over the
+// rebased branch, so it runs origin/main's gates too, not the list the run
+// loaded before main removed the storybook gate and its script.
+func TestReviewGatesAScopedReviewFixWithTheGatesOriginMainHasNow(t *testing.T) {
+	h, repo := handedOff(t, "PROJ-510")
+	cfg := stageCfg()
+	cfg.ProjectPath = repo.Dir
+	cfg.Gates = []config.Gate{{Name: "check", Command: "pnpm run check"}, {Name: "storybook", Command: "scripts/check-storybook.sh"}}
+	repo.Merge("api_test.go", "Run()\n", "a sibling's test of Run")
+	repo.Merge(".agent-harness/config.toml", "image = \"consumer:latest\"\n\n[tracker]\nkind = \"github\"\nrepo = \"acme/consumer\"\nready_label = \"ready\"\nblocked_label = \"blocked\"\n\n[[gates]]\nname = \"check\"\ncommand = \"pnpm run check\"\n", "retire the storybook gate")
+	repo.Conflict("proj-510")
+	resolvesBeyondTheConflict(h, repo, session.Outcome{ReviewVerdictEmitted: true})
+	agent := h.AgentFn
+	h.AgentFn = func(i int, run hostio.AgentRun) session.Outcome {
+		if run.Label == "review-resolution" {
+			repo.Commit(h.Worktree(), "api_test.go", "Run(ctx) // reviewed\n", "Review fix to the ported test")
+		}
+		return agent(i, run)
+	}
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if strings.HasSuffix(s.Label, "-storybook") && s.Label != gateStep+"-storybook" {
+			return session.Outcome{ExitCode: 127, StderrTail: "bash: line 1: scripts/check-storybook.sh: No such file or directory"}
+		}
+		return session.Outcome{}
+	}
+
+	res := Review(h, cfg, stageLog(t, "PROJ-510"), Args{Identifier: "PROJ-510"})
+
+	if !res.OK {
+		t.Fatalf("a scoped review fix green on origin/main's gates ships, got %+v", res)
+	}
+	got := shellLabels(h.Shells)
+	if !slices.Contains(got, gateStep+"-resolution-check") {
+		t.Fatalf("shell runs = %v, want the scoped review's fix gated", got)
+	}
+	if slices.Contains(got, gateStep+"-resolution-storybook") {
+		t.Errorf("shell runs = %v: the scoped review's fix ran the gate origin/main removed", got)
 	}
 }
 
@@ -709,6 +783,59 @@ func TestReviewAbortsWhenPrepCannotRun(t *testing.T) {
 				t.Errorf("exit %d: run.jsonl should carry %q; got %s", code, want, said)
 			}
 		}
+	}
+}
+
+// #507: a branch whose own sandbox image failed to build stops the review before
+// its session: the session would run in the checkout's image, and its gates have
+// no image to run in at all.
+func TestReviewStopsWhenTheBranchImageFailedToBuild(t *testing.T) {
+	h, repo := handedOff(t, "PROJ-507")
+	h.ShellFn = func(int, hostio.ShellRun) session.Outcome {
+		return session.Outcome{ExitCode: sandbox.ExitCannotStart, ImageFailed: true, DockerReason: "branch modifies the sandbox Dockerfile (.agent-harness/Dockerfile) and its image proj:branch-3c1f0a9e2b7d could not be prepared"}
+	}
+	log := stageLog(t, "PROJ-507")
+
+	res := Review(h, stageCfg(), log, Args{Identifier: "PROJ-507"})
+
+	if res.OK || res.Disposition == Shipped {
+		t.Errorf("nothing ships behind a branch image that failed to build, got %+v", res)
+	}
+	if len(h.Agents) != 0 {
+		t.Errorf("no review session may launch without the branch image, got %v", labels(h.Agents))
+	}
+	assertNothingPushed(t, h, repo)
+	if said := narration(t, log); !strings.Contains(said, "branch sandbox image build failed") {
+		t.Errorf("run.jsonl does not name the failed branch image build; got %s", said)
+	}
+}
+
+// #507: a host gate docker never started is no verdict on the branch: nothing is
+// pushed, and the stage's verdict line says the gate could not start, not that a
+// test failed.
+func TestReviewGateThatCouldNotStartReadsAsInfra(t *testing.T) {
+	h, repo := handedOff(t, "PROJ-508")
+	h.AgentOutcome = clearVerdict
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if strings.HasPrefix(s.Label, gateStep) {
+			return session.Outcome{ExitCode: sandbox.ExitCannotStart, DockerReason: "Unable to find image 'proj:branch-3c1f0a9e2b7d' locally"}
+		}
+		return session.Outcome{}
+	}
+	log := stageLog(t, "PROJ-508")
+
+	res := Review(h, stageCfg(), log, Args{Identifier: "PROJ-508"})
+
+	if res.OK {
+		t.Fatalf("nothing may ship behind a gate that never ran, got %+v", res)
+	}
+	assertNothingPushed(t, h, repo)
+	said := narration(t, log)
+	if !strings.Contains(said, "infra: the gate never ran") {
+		t.Errorf("run.jsonl does not say the gate never ran; got %s", said)
+	}
+	if strings.Contains(said, "test failure (#312)") {
+		t.Errorf("run.jsonl classifies a gate that never started as a test failure; got %s", said)
 	}
 }
 

@@ -52,7 +52,7 @@ func TestAResolutionWhoseReplayWasCleanIsNotLoggedAsAResolvedConflict(t *testing
 		repo.Git(wt.Path(), "cherry-pick", "origin/main.."+tip)
 	})
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return GateResult{} }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return GateResult{} }})
 
 	if !res.OK {
 		t.Fatalf("a branch on origin/main with a green re-gate is clear to push, got %+v", res)
@@ -74,7 +74,7 @@ func TestAResolvedConflictIsLoggedAsResolved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return GateResult{} }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return GateResult{} }})
 
 	if !res.OK {
 		t.Fatalf("a resolved, re-gated conflict is clear to push, got %+v", res)
@@ -123,7 +123,7 @@ func TestARedReGateOverARedBaseIsTheBasesNotTheBranchs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.OK {
 		t.Fatalf("a red re-gate must not authorise a push, got %+v", res)
@@ -169,7 +169,7 @@ func TestARedReGateReadsARecordedRedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.BaseRed == nil || res.BaseRed.Recorded {
 		t.Fatalf("want a red base read from the record, got %+v", res)
@@ -192,7 +192,7 @@ func TestARedReGateOverAGreenBaseIsTheBranchs(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+			res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 			if res.OK || res.BaseRed != nil || !res.Resolved {
 				t.Fatalf("want a resolved conflict whose own re-gate is red, got %+v", res)
@@ -213,7 +213,7 @@ func TestAReGateKilledTwiceIsInfraNotTheBranchsRed(t *testing.T) {
 		return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed"}
 	})
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.OK || !res.Resolved || res.BaseRed != nil {
 		t.Fatalf("want a resolved conflict held over an infra re-gate, got %+v", res)
@@ -242,7 +242,7 @@ func TestARedReGateGatesTheBaseAndFindsItGreen(t *testing.T) {
 	})
 	base, _ := h.Worktree().RefSHA("origin/main")
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.BaseRed != nil || res.OK {
 		t.Fatalf("a green base leaves the red re-gate the branch's, got %+v", res)
@@ -268,7 +268,7 @@ func TestARedReGateOverABaseThatCannotBootstrapRecordsNothing(t *testing.T) {
 	})
 	base, _ := h.Worktree().RefSHA("origin/main")
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.BaseRed != nil || res.OK {
 		t.Fatalf("a base never gated leaves the red re-gate the branch's, got %+v", res)
@@ -315,7 +315,7 @@ func overlapsFrom(t *testing.T, report string) (Env, *hostio.Fake) {
 func TestAResolutionCarriesTheOverlapItsSessionReported(t *testing.T) {
 	e, _ := overlapsFrom(t, `[{"file": "internal/hostio/hostio.go", "main_added": "Host.HandToHuman and the NeedsHuman Disposition", "branch_duplicates": "Host.Escalate and its blocked-label breadcrumb"}]`)
 
-	res := e.ResolveConflict(Conflict{Strategy: Rebase, Regate: func() GateResult { return GateResult{} }})
+	res := e.ResolveConflict(Conflict{Strategy: Rebase, Regate: func(Env) GateResult { return GateResult{} }})
 
 	if !res.OK {
 		t.Fatalf("a reported overlap does not hold the push, got %+v", res)
@@ -346,7 +346,7 @@ func TestAResolutionWithNoUsableOverlapReportCarriesNone(t *testing.T) {
 				}
 			}
 
-			res := e.ResolveConflict(Conflict{Strategy: Rebase, Regate: func() GateResult { return GateResult{} }})
+			res := e.ResolveConflict(Conflict{Strategy: Rebase, Regate: func(Env) GateResult { return GateResult{} }})
 
 			if !res.OK || len(res.Overlaps) != 0 {
 				t.Fatalf("want a clear push with no overlap, got %+v", res)
@@ -362,7 +362,7 @@ func TestAResolutionWithNoUsableOverlapReportCarriesNone(t *testing.T) {
 func TestAMergeResolutionMountsNoOverlapDropbox(t *testing.T) {
 	e, h := overlapsFrom(t, "")
 
-	e.ResolveConflict(Conflict{Strategy: Merge, Regate: func() GateResult { return GateResult{} }})
+	e.ResolveConflict(Conflict{Strategy: Merge, Regate: func(Env) GateResult { return GateResult{} }})
 
 	if got := h.Agents[0].FindingsDir; got != "" {
 		t.Errorf("merge resolution FindingsDir = %q, want none", got)
@@ -380,7 +380,7 @@ func TestTheResolutionSessionIsToldTheConsumersGates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = e.ResolveConflict(Conflict{Regate: func() GateResult { return GateResult{} }})
+	_ = e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return GateResult{} }})
 
 	h := e.Host.(*hostio.Fake)
 	if len(h.Agents) != 1 {
@@ -411,7 +411,7 @@ func TestAResolutionWhoseSessionLostItsTestRunIsLoggedUnverified(t *testing.T) {
 	}
 	regated := false
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { regated = true; return GateResult{} }})
+	res := e.ResolveConflict(Conflict{Regate: func(e Env) GateResult { regated = true; return GateResult{} }})
 
 	if !res.OK || !regated {
 		t.Fatalf("an unverified resolution is still re-gated and, green, cleared to push; got %+v (regated %v)", res, regated)
@@ -447,7 +447,7 @@ func TestAReGateKilledTwiceStillRunsTheGatesAfterIt(t *testing.T) {
 			})
 			e.Cfg.Gates = []config.Gate{{Name: "lint", Command: "make lint"}, {Name: "unit", Command: "make test"}}
 
-			res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.ResolutionGates("gate") }})
+			res := e.ResolveConflict(Conflict{Regate: func(e Env) GateResult { return e.ResolutionGates("gate") }})
 
 			if res.OK || !res.Resolved {
 				t.Fatalf("a re-gate with a gate killed twice holds the push, got %+v", res)

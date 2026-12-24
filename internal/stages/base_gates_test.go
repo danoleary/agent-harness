@@ -461,6 +461,46 @@ func TestImplementationDispatchesWhenTheBaseCannotBootstrapItsPackageManager(t *
 	}
 }
 
+// #509: a base gate whose command is gone (exit 127) or whose container docker
+// never started (exit 125) never ran: it is not re-run to confirm a red base, no
+// verdict is recorded, nothing is filed, and the ticket dispatches.
+func TestImplementationDispatchesOverABaseGateThatNeverRan(t *testing.T) {
+	for name, out := range map[string]session.Outcome{
+		"command not found":      {ExitCode: 127, StderrTail: "bash: line 1: scripts/check-storybook.sh: No such file or directory"},
+		"docker could not start": {ExitCode: 125, DockerReason: "Unable to find image 'proj:latest' locally"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := gittest.New(t)
+			cfg := sharedCfg(t)
+			h := hostio.NewFake(repo.Checkout(), ticket.Slug("#509"))
+			log := stageLog(t, "#509")
+			h.ShellFn = func(_ int, run hostio.ShellRun) session.Outcome {
+				if strings.HasPrefix(run.Label, baseGateStep) {
+					return out
+				}
+				return session.Outcome{}
+			}
+			h.AgentFn = commitsHandoff(h, repo)
+
+			if res := Implementation(h, cfg, log, Args{Identifier: "#509"}); !res.OK || res.Disposition == BaseRed {
+				t.Fatalf("a base gate that never ran must dispatch, got %+v", res)
+			}
+			if got := gateRuns(h, baseConfirmLabel); got != 0 {
+				t.Errorf("re-ran the gate set %d times to confirm a red base, want none", got)
+			}
+			if recorded, _ := os.ReadDir(config.BaseVerdictsDir(cfg.ProjectPath)); len(recorded) != 0 {
+				t.Errorf("recorded %d base verdicts, want none for a base never gated", len(recorded))
+			}
+			if len(h.Filed) != 0 {
+				t.Errorf("filed = %v, want nothing", h.Filed)
+			}
+			if said := narration(t, log); strings.Contains(said, "): test failure") || !strings.Contains(said, "— that says nothing about the base; dispatching (#509)") {
+				t.Errorf("run.jsonl should say the gate never ran, not a test failure; got %s", said)
+			}
+		})
+	}
+}
+
 // herdGates is #497's Consumer: a lint gate that checks the whole tree, and
 // unit and Storybook gates that run only what the diff against origin/main
 // reaches.

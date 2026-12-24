@@ -480,6 +480,11 @@ func TestShellReportsABranchImageThatFailsToBuild(t *testing.T) {
 		t.Errorf("branch image build attempted %d times, want once", len(*ensured))
 	}
 	for _, res := range []Result{first, second} {
+		// The caller can tell a command that never had an image from one docker
+		// could not start, and stop before a session runs in another image (#507).
+		if !res.ImageFailed {
+			t.Error("ImageFailed is not set on a command whose branch image failed to build")
+		}
 		if res.ExitCode != sandbox.ExitCannotStart || res.Retryable() {
 			t.Errorf("exit %d (retryable %v), want a terminal %d", res.ExitCode, res.Retryable(), sandbox.ExitCannotStart)
 		}
@@ -488,6 +493,35 @@ func TestShellReportsABranchImageThatFailsToBuild(t *testing.T) {
 				t.Errorf("StderrTail %q does not say %q", res.StderrTail, want)
 			}
 		}
+	}
+}
+
+// #507: the branch image build's docker output is saved in the run's log dir, one
+// file per image a run builds, so a failed build's cause is on disk beside
+// run.jsonl and not only on the operator's stderr.
+func TestImageBuildsSaveTheirOutputInTheRunLogDir(t *testing.T) {
+	r, wt, _, ensured := branchDockerfileRunner(t, "FROM base:0.5.0\n", "FROM base:0.6.0\n", nil)
+	r.ensureImage = func(pc sandbox.PreflightConfig) error {
+		*ensured = append(*ensured, pc)
+		return nil
+	}
+
+	if err := r.Preflight(); err != nil {
+		t.Fatal(err)
+	}
+	r.Shell(ShellRun{Label: "prep", Command: "go mod download", WorktreePath: wt, Cap: time.Minute})
+
+	if len(*ensured) != 2 {
+		t.Fatalf("ensured %d images, want the checkout's and the branch's", len(*ensured))
+	}
+	checkout, branch := (*ensured)[0].BuildLog, (*ensured)[1].BuildLog
+	for name, got := range map[string]string{"checkout": checkout, "branch": branch} {
+		if filepath.Dir(got) != r.log.Dir || !strings.HasSuffix(got, ".log") {
+			t.Errorf("%s image BuildLog = %q, want a .log file in the run's log dir %s", name, got, r.log.Dir)
+		}
+	}
+	if checkout == branch {
+		t.Errorf("both images save their build to %q, want a file each", checkout)
 	}
 }
 

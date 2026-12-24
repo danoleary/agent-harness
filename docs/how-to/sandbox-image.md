@@ -89,6 +89,11 @@ the toolchain is gated in the image it fixes (ADR-0022). Only the Dockerfile's
 own bytes are compared: a branch that changes only a file the Dockerfile `COPY`s
 still runs in the current image.
 
+If the branch's image fails to build, the run stops before any session: its
+gates would have no image to run in. Docker's build output is saved as
+`branch-image-build-<run>.log` in the run's log dir, and its last lines are in
+`run.jsonl` (#507, ADR-0094).
+
 ## Searching the bundled Claude CLI
 
 A session that needs to know how the pinned Claude CLI behaves (a flag, an error

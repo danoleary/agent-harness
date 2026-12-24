@@ -610,3 +610,29 @@ func readEvents(t *testing.T, log *runlog.Logger) string {
 	}
 	return string(b)
 }
+
+// #507: a post_create that ran and failed lets the run go on, and the
+// SecurityFix session is told the dependencies are not installed; a branch image
+// that failed to build stops the run before the session.
+func TestFixTellsTheSessionPostCreateFailedAndStopsOnAFailedBranchImage(t *testing.T) {
+	it := lodashItem()
+	h, _ := secHost(t, it)
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Label == "prep" {
+			return session.Outcome{ExitCode: 1}
+		}
+		return session.Outcome{}
+	}
+	Fix(h, securityCfg(t), secLog(t), it, securityLoop())
+	if len(h.Agents) == 0 || !strings.Contains(h.Agents[0].Prompt, "dependencies are not installed") {
+		t.Errorf("the SecurityFix session is not told post_create failed")
+	}
+
+	h, _ = secHost(t, it)
+	h.ShellFn = func(int, hostio.ShellRun) session.Outcome {
+		return session.Outcome{ExitCode: 125, ImageFailed: true, DockerReason: "its image could not be prepared"}
+	}
+	if res := Fix(h, securityCfg(t), secLog(t), it, securityLoop()); res.Err == nil || len(h.Agents) != 0 {
+		t.Errorf("Fix() = %+v with sessions %d, want a stop before any session", res, len(h.Agents))
+	}
+}

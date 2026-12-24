@@ -161,6 +161,12 @@ type Outcome struct {
 	// genuine one (daemon down, image missing) so only the former is retried. Empty
 	// when the container started.
 	DockerReason string
+	// ImageFailed is true iff the image a worktree command runs in could not be
+	// prepared, so nothing launched: a branch that changes the sandbox Dockerfile
+	// whose own image would not build (#61, #507). Its exit is
+	// sandbox.ExitCannotStart, and the caller stops rather than run a session in
+	// one image and gate it in another.
+	ImageFailed bool
 	// StderrTail is the container's last few non-empty stderr lines, newline-joined
 	// (stderrTailLines). For a worktree command it is the command's own stderr, which
 	// is where a shell or make reports that it could not find or execute the tool

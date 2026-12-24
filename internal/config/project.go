@@ -525,6 +525,18 @@ func LoadCommittedProject(checkoutPath string) (ProjectConfig, error) {
 	return parseProject(raw, gitpkg.BaseRef+":"+committedConfigPath, ProjectDir(checkoutPath))
 }
 
+// CommittedGates is the gate list of the config.toml on origin/main as the last
+// fetch left it ([LoadCommittedProject]). A run loads its config once, so a
+// branch rebased onto an origin/main that has since changed its gates re-reads
+// them here before it is gated again (#509, ADR-0094).
+func CommittedGates(checkoutPath string) ([]Gate, error) {
+	pc, err := LoadCommittedProject(checkoutPath)
+	if err != nil {
+		return nil, err
+	}
+	return pc.Gates, nil
+}
+
 // notOnMainError is the committed config's missing-file error. A config in the
 // working tree that was never pushed is the newcomer's case, so it says to push
 // it; with no config anywhere it is [LoadProject]'s missing-config error.

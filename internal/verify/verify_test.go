@@ -678,6 +678,9 @@ func TestReviewGateRetryOnlyForARedGateOverACleanTree(t *testing.T) {
 		{"green gate", session.Outcome{}, reviewed, true, false},
 		{"dirty tree", red, reviewed, false, false},
 		{"blocked verdict", red, session.Outcome{ReviewVerdictEmitted: true, ReviewBlocked: true}, true, false},
+		// #507: a gate whose container never started is no red a session can fix.
+		{"docker could not start the gate", session.Outcome{ExitCode: 125, DockerReason: "Unable to find image 'proj:branch-3c1f0a9e2b7d' locally"}, reviewed, true, false},
+		{"branch image failed to build", session.Outcome{ExitCode: 125, ImageFailed: true}, reviewed, true, false},
 	}
 	for _, c := range cases {
 		if got := ReviewGateRetry(c.gate, c.out, c.clean); got != c.want {
@@ -778,5 +781,17 @@ func TestRebaseResolutionWhoseTestRunWasKilledIsUnverified(t *testing.T) {
 
 	if clean := RebaseResolution(&truth{t: t, clean: true, rebased: true}, session.Outcome{}); clean.Unverified {
 		t.Errorf("a session that lost no run is not unverified, got %+v", clean)
+	}
+}
+
+// #507: a host gate docker never started withholds the push as infra, and the
+// reason never reads as a red gate.
+func TestReviewSaysAGateThatNeverStartedIsNoVerdict(t *testing.T) {
+	r := Review(&truth{t: t, clean: true}, session.Outcome{ExitCode: 125, DockerReason: "Unable to find image 'proj:branch-3c1f0a9e2b7d' locally"}, reviewed)
+	if r.OK {
+		t.Fatal("a gate that never started authorises no push")
+	}
+	if !strings.Contains(r.Reason, "never started") || strings.Contains(r.Reason, "is red") {
+		t.Errorf("Reason = %q, want it to say the gate never started", r.Reason)
 	}
 }

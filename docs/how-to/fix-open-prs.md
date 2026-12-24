@@ -136,7 +136,21 @@ and every Gate must be green. If any check fails, nothing is pushed. One
 exception: a Gate killed on its run and its re-run (likely out of memory) over a
 CI fix is inconclusive, not red. The Gates after it still run, and if none is red
 the fix is pushed, with a PR comment naming the Gate it went without; the PR's own
-CI runs the same check (#499, ADR-0084).
+CI runs the same check (#499, ADR-0084). A Gate that never ran is no verdict
+either: docker could not start it (exit 125) or its command was not found (exit
+127 or 126). Its fix is not pushed, the run log says the gate could not run, not
+that a test failed, and no further CI fix session is launched (#507). It is saved
+and re-gated on the next run, as the fix above is (#500). A re-gate
+after the loop rebases or merges the branch onto `origin/main`, and the gate of a
+CI fix merged with it, run the Gates `origin/main`'s `config.toml` declares now,
+so a Gate main has removed is not run (#509, ADR-0094).
+
+A PR that changes your sandbox Dockerfile has its prep and Gates run in an image
+built from its own Dockerfile (ADR-0022). If that image fails to build, the run
+stops before any session and says `branch sandbox image build failed`; docker's
+output is in the run's log dir as `branch-image-build-<run>.log`. If
+`post_create` fails some other way, the session is told the dependencies are not
+installed (#507).
 
 Before any Gate runs over a CI fix, the loop tests the fix's merge with a freshly
 fetched `origin/main`, which takes about a second. A fix whose own commits

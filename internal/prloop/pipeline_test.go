@@ -2119,6 +2119,46 @@ func TestFixPushesASavedCIFixOverAPRHeadThatAlreadyConflicts(t *testing.T) {
 	}
 }
 
+// #500 with #507: a gate that never ran is no verdict on the fix either, so the
+// fix is saved and backed off like one the environment failed twice, and its
+// re-gate next run, if docker still cannot start it, keeps it, not drops it as red.
+func TestFixKeepsACIFixWhoseGateNeverRan(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(CIRed)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	stopped := false
+	cannotStart := func(_ int, s hostio.ShellRun) session.Outcome {
+		if strings.HasPrefix(s.Label, "gate") {
+			return session.Outcome{ExitCode: 125, DockerReason: "Cannot connect to the Docker daemon"}
+		}
+		return session.Outcome{}
+	}
+	first := killedCIFixHost(t, repo, it, &stopped)
+	first.ShellFn = cannotStart
+	log := pipelineLog(t)
+	if res := Fix(first, pipelineCfg(), log, it, prDoctor()); res.OK || res.InfraGate != "check" {
+		t.Fatalf("a fix whose gate never ran is held and backed off, got %+v", res)
+	}
+	if events := readEvents(t, log); !strings.Contains(events, "over the auto-fix never ran") || strings.Contains(events, "red twice") {
+		t.Errorf("the run log must say the gate never ran, not that it is red twice:\n%s", events)
+	}
+	ref := "refs/harness/pending-fix/pr-12/" + it.PR.HeadSHA
+	pending := repo.Git(repo.Dir, "rev-parse", ref)
+
+	again := killedCIFixHost(t, repo, it, &stopped)
+	again.ShellFn = cannotStart
+	if res := Fix(again, pipelineCfg(), pipelineLog(t), it, prDoctor()); res.OK || res.InfraGate != "check" {
+		t.Fatalf("a saved fix whose re-gate never ran is held again, got %+v", res)
+	}
+	if got := calls(again); strings.Contains(got, "watch-ci") || strings.Contains(got, "agent cifix") {
+		t.Errorf("no CI watch and no session over a saved fix; calls = %v", again.Calls)
+	}
+	if now := repo.Git(repo.Dir, "rev-parse", ref); now != pending {
+		t.Errorf("the saved fix must be kept, got %s want %s", now, pending)
+	}
+	assertWatchPushedNothing(t, again, repo, it.PR.HeadBranch, it.PR.HeadSHA)
+}
+
 // A saved fix whose re-gate is red for a real failure is dropped, and the run
 // works the PR as if there were none: the CI watch, and its CIFix session.
 func TestFixDropsASavedCIFixThatIsRedForReal(t *testing.T) {
@@ -2251,5 +2291,124 @@ func TestAResolutionsRegateRunsTheGatesAfterAGateKilledTwice(t *testing.T) {
 	}
 	if !ran {
 		t.Errorf("the unit gate after the killed lint never ran over the resolution: %v", h.Shells)
+	}
+}
+
+// #507, replayed: the PR under repair modified the sandbox Dockerfile and its
+// branch image failed to build, so post_create got exit 125. Before, the run went
+// on with a warning: a CI-fix session worked in the checkout's image, and the
+// gate over its fix ran in the image that did not exist. Now the run stops at
+// provisioning, says why, and launches no session.
+func TestFixStopsWhenTheBranchImageFailedToBuild(t *testing.T) {
+	h, it, _ := prHost(t, harnessItem(Conflict))
+	h.ShellFn = func(int, hostio.ShellRun) session.Outcome {
+		return session.Outcome{ExitCode: 125, ImageFailed: true, DockerReason: "branch modifies the sandbox Dockerfile (.agent-harness/Dockerfile) and its image herd-agent-harness:branch-3c1f0a9e2b7d could not be prepared"}
+	}
+	log := pipelineLog(t)
+
+	res := Fix(h, pipelineCfg(), log, it, prDoctor())
+
+	if res.OK || res.Err == nil || !strings.Contains(res.Err.Error(), "branch sandbox image build failed") {
+		t.Fatalf("Fix() = %+v, want a stop that names the failed branch image build", res)
+	}
+	if len(h.Agents) != 0 {
+		t.Errorf("sessions = %v, want none without the branch image", agentLabels(h))
+	}
+	if got := calls(h); strings.Contains(got, "push") {
+		t.Errorf("pushed without a gate verdict: %v", h.Calls)
+	}
+}
+
+// #507: a post_create that ran and failed lets the run go on, and the fix
+// session is told the dependencies are not installed.
+func TestFixTellsTheSessionPostCreateFailed(t *testing.T) {
+	h, it, _ := prHost(t, harnessItem(Conflict))
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Label == "prep" {
+			return session.Outcome{ExitCode: 1, StderrTail: "ERR_PNPM_NO_OFFLINE_META"}
+		}
+		return session.Outcome{}
+	}
+
+	Fix(h, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if len(h.Agents) == 0 || h.Agents[0].Label != "rebasefix" {
+		t.Fatalf("sessions = %v, want the conflict resolution", agentLabels(h))
+	}
+	if !strings.Contains(h.Agents[0].Prompt, "dependencies are not installed") {
+		t.Errorf("the session is not told post_create failed:\n%s", h.Agents[0].Prompt)
+	}
+}
+
+// #509: the PR loop's run loaded its gates, check and storybook, before main
+// removed the storybook gate and deleted its script. The re-gate over the PR
+// rebased onto that main runs origin/main's gates, so the removed one does not
+// exit 127 against the push.
+func TestFixRegatesAResolvedPRWithTheGatesOriginMainHasNow(t *testing.T) {
+	it := harnessItem(Conflict)
+	repo := gittest.New(t)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	repo.Merge(".agent-harness/config.toml", "image = \"consumer:latest\"\n\n[tracker]\nkind = \"github\"\nrepo = \"acme/consumer\"\nready_label = \"ready\"\nblocked_label = \"blocked\"\n\n[[gates]]\nname = \"check\"\ncommand = \"pnpm check\"\n", "retire the storybook gate")
+	conflictWithMain(repo, it.PR.HeadBranch)
+	h := hostio.NewFake(repo.Checkout(), ticket.Slug(Key(it.PR.Number)))
+	h.Branch = it.PR.HeadBranch
+	h.AgentFn = func(_ int, run hostio.AgentRun) session.Outcome {
+		if run.Label == "rebasefix" {
+			repo.Resolve(h.Worktree())
+		}
+		return h.AgentOutcome
+	}
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Label == "gate-storybook" {
+			return session.Outcome{ExitCode: 127, StderrTail: "bash: line 1: scripts/check-storybook.sh: No such file or directory"}
+		}
+		return session.Outcome{}
+	}
+	cfg := pipelineCfg()
+	cfg.ProjectPath = repo.Dir
+	cfg.Gates = []config.Gate{{Name: "check", Command: "pnpm check"}, {Name: "storybook", Command: "scripts/check-storybook.sh"}}
+
+	res := Fix(h, cfg, pipelineLog(t), it, withoutSteps(config.StepWatchCI, config.StepRetro))
+
+	if !res.OK {
+		t.Fatalf("a resolved PR green on origin/main's gates is pushed, got %+v", res)
+	}
+	if got := calls(h); strings.Contains(got, "shell gate-storybook|") || !strings.Contains(got, "shell gate-check|") {
+		t.Errorf("calls = %v, want origin/main's gates: check alone", h.Calls)
+	}
+}
+
+// #509: a saved resolution sits on origin/main, so its re-gate on the next run
+// runs origin/main's gates too: the storybook gate main removed, with its script,
+// does not run and exit 127 against the push.
+func TestASavedResolutionIsRegatedWithTheGatesOriginMainHasNow(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(Conflict)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	repo.Merge(".agent-harness/config.toml", "image = \"consumer:latest\"\n\n[tracker]\nkind = \"github\"\nrepo = \"acme/consumer\"\nready_label = \"ready\"\nblocked_label = \"blocked\"\n\n[[gates]]\nname = \"check\"\ncommand = \"pnpm check\"\n", "retire the storybook gate")
+	conflictWithMain(repo, it.PR.HeadBranch)
+	cfg := pipelineCfg()
+	cfg.ProjectPath = repo.Dir
+	cfg.Gates = []config.Gate{{Name: "check", Command: "pnpm check"}, {Name: "storybook", Command: "scripts/check-storybook.sh"}}
+	red := true
+	if res := Fix(rebasingHost(t, repo, it, &red), cfg, pipelineLog(t), it, withoutSteps(config.StepWatchCI, config.StepRetro)); res.OK {
+		t.Fatalf("a red re-gate pushes nothing, got %+v", res)
+	}
+
+	red = false
+	retry := rebasingHost(t, repo, it, &red)
+	retry.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Label == "gate-storybook" {
+			return session.Outcome{ExitCode: 127, StderrTail: "bash: line 1: scripts/check-storybook.sh: No such file or directory"}
+		}
+		return session.Outcome{}
+	}
+	res := Fix(retry, cfg, pipelineLog(t), it, withoutSteps(config.StepWatchCI, config.StepRetro))
+
+	if !res.OK {
+		t.Fatalf("a saved resolution green on origin/main's gates ships, got %+v", res)
+	}
+	if got := calls(retry); strings.Contains(got, "shell gate-storybook|") || !strings.Contains(got, "shell gate-check|") {
+		t.Errorf("calls = %v, want origin/main's gates: check alone", retry.Calls)
 	}
 }

@@ -24,6 +24,10 @@ import (
 // session mid-gate (BEH-407/477/491/519 document the same class for build/typecheck).
 const oomExitCode = 137
 
+// cannotStartExitCode is docker's own exit when `docker run` could not start the
+// container (sandbox.ExitCannotStart): the command inside never ran.
+const cannotStartExitCode = 125
+
 // GroundTruth is the host-side git state the decisions below read for themselves:
 // the harness's own assertions about a ticket's worktree and branch, verified
 // independently of whatever the sandbox reported (CONTEXT.md "Ground truth").
@@ -325,7 +329,12 @@ func Review(g GroundTruth, gate session.Outcome, out session.Outcome) Result {
 // the review session ran the same gates green in its own container (it reached a
 // clear verdict), the two shells disagree about PATH — said outright, so nobody
 // re-reviews a diff that was never the problem.
+//
+// A gate docker never started is neither: nothing ran, so nothing failed (#507).
 func redGateReason(gate session.Outcome, sessionGatesGreen bool) string {
+	if gate.ExitCode == cannotStartExitCode || gate.ImageFailed {
+		return "harness gate re-run never started — docker could not start its container (exit 125), so it is no verdict on the diff (infra, not a test failure); not pushing"
+	}
 	missing, unrunnable := gateUnrunnable(gate)
 	if !unrunnable {
 		return "harness gate re-run is red — not pushing"
@@ -412,6 +421,8 @@ func reviewVerdictRetry(out session.Outcome, clean, gatesGreen bool) bool {
 //     gate — is the environment, not the diff: a re-launch would hit it again.
 //   - A gate the shell could not run (exit 127/126, or make reporting it) is a
 //     toolchain missing in the gate container, which no session can install (#46).
+//   - A gate docker never started (exit 125), its branch image unbuilt among
+//     them, never ran at all: there is no red to repair (#507).
 func ReviewGateRetry(gate session.Outcome, out session.Outcome, clean bool) bool {
 	if gate.ExitCode == 0 || !clean || out.ReviewBlocked {
 		return false
@@ -419,7 +430,7 @@ func ReviewGateRetry(gate session.Outcome, out session.Outcome, clean bool) bool
 	if out.ExitCode == oomExitCode || out.CapKilled || out.SpendingCapAbort {
 		return false
 	}
-	if gate.ExitCode == oomExitCode || gate.CapKilled {
+	if gate.ExitCode == oomExitCode || gate.CapKilled || gate.ExitCode == cannotStartExitCode || gate.ImageFailed {
 		return false
 	}
 	_, unrunnable := gateUnrunnable(gate)

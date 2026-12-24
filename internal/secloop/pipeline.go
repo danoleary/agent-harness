@@ -137,9 +137,11 @@ func Fix(h hostio.Host, cfg config.Config, log *runlog.Logger, it Item, l config
 		}
 		fixes.Cleanup()
 	}()
-	if !fixes.Provision() {
-		return stages.Result{}
+	prep := fixes.Provision()
+	if !prep.OK {
+		return stages.Result{Err: prep.Err}
 	}
+	r.postCreateFailed = prep.Failed
 
 	if out := r.fixAlerts(); out != nil {
 		return *out
@@ -173,6 +175,9 @@ type run struct {
 	// sessions marks a run that launched an agent session, which leaves the
 	// transcripts a retrospective mines.
 	sessions bool
+	// postCreateFailed is the exit post_create failed with in the worktree, which
+	// the sessions' prompts name (#507); 0 when it passed.
+	postCreateFailed int
 }
 
 // ticket is the package as the sessions' prompts see it: no tracker ticket names
@@ -190,7 +195,8 @@ func (r *run) fixAlerts() *stages.Result {
 	pctx := prompt.Context{
 		Ticket: r.ticket(), Slug: ticket.Slug(r.it.Key()), BranchPrefix: r.cfg.BranchPrefix, Branch: wt.Branch(),
 		Tracker: r.cfg.Tracker.Kind, WorktreePath: wt.Path(), Body: r.cfg.Prompts.SecurityFix,
-		Alerts: append(append([]github.Alert(nil), r.it.Alerts...), r.it.Unpatched...),
+		Alerts:           append(append([]github.Alert(nil), r.it.Alerts...), r.it.Unpatched...),
+		PostCreateFailed: r.postCreateFailed, PostCreate: r.cfg.PostCreate,
 	}
 	res := r.h.Agent(hostio.AgentRun{
 		Label:    sessionLabel,
@@ -277,7 +283,7 @@ func (r *run) mainSHA() string {
 // runs, and the watch may rebase the branch: it is the harness's own. The PR is
 // open either way, so the verdict is only narrated.
 func (r *run) watch() {
-	gated := r.fixes.GatedCI(fix.Target{Slug: ticket.Slug(r.it.Key()), Ticket: r.ticket(), Branch: r.it.Branch})
+	gated := r.fixes.GatedCI(fix.Target{Slug: ticket.Slug(r.it.Key()), Ticket: r.ticket(), Branch: r.it.Branch, PostCreateFailed: r.postCreateFailed})
 	r.log.Event("watching CI for " + r.it.Branch + " …")
 	res := r.h.WatchCI(hostio.CIWatch{Fix: gated.Fix})
 	r.sessions = r.sessions || gated.Attempts > 0
