@@ -161,7 +161,7 @@ base, clean tree) the harness verifies independently of what the sandbox reporte
 **Disposition**:
 A run's one terminal verdict — **Shipped**, **RecommendClose**, **CapAborted**,
 **PreflightAborted**, **Interrupted**, **BaseRed**, **NeedsHuman**, **CheckoutBlocked**,
-**ResolvedOnMain**, **AlreadyOnMain**, **RunLive**, **CIPending**, **CIAuthFailed** or **NoPR** (`stages.Disposition`). Exactly
+**ResolvedOnMain**, **AlreadyOnMain**, **ChildrenResolved**, **RunLive**, **CIPending**, **CIAuthFailed** or **NoPR** (`stages.Disposition`). Exactly
 one holds per stage and, folded across the three, per ticket; it is the only thing
 the loop branches on and the breaker counts. Distinct from a Stage's **OK**, which
 asks only "did this stage do its job?" — on the **PR loop** and the
@@ -195,6 +195,10 @@ human to close it, and keeps the claim. The breaker stays blind (ADR-0052).
 naming the ticket and launched no session. Review and retrospective do not run; the
 loop labels the ticket blocked, comments the commit for a human to close it, and
 keeps the claim. The breaker stays blind (ADR-0056).
+**ChildrenResolved** means the ticket is an umbrella whose every sub-issue the
+tracker reports done, so the implementation stage launched no session: no claim,
+no worktree, no base gate. It is settled as AlreadyOnMain is, with the children
+named in the comment (ADR-0087).
 **SessionBlocked** means the implementation session stopped because a human must
 decide something first, giving a reason and questions in `/findings/blocked.json`.
 Review does not run; the loop labels the ticket blocked, comments the reason and

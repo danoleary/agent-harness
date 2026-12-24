@@ -1,6 +1,6 @@
 # ADR-0056: A ticket skipped as already merged on main leaves the queue
 
-- Status: Accepted
+- Status: Accepted; extended by ADR-0087
 - Date: 2026-11-14
 - Amends: ADR-0052 (adds a Disposition, AlreadyOnMain, settled the same way as ResolvedOnMain)
 

@@ -40,14 +40,15 @@ func newBreaker(threshold int) *breaker { return &breaker{threshold: threshold} 
 // nothing and is no verdict on it (#366); a PR run whose CI was still pending
 // past the poll budget, with nothing pushed, read no verdict on the PR (#421);
 // and a session that stopped for a human to decide made the sanctioned stop for
-// a ticket it cannot settle (#368).
+// a ticket it cannot settle (#368); and an umbrella skipped because every
+// sub-issue is done is done work (#498).
 func (b *breaker) record(key string, o stages.Result) {
 	switch o.Disposition {
 	case stages.Shipped:
 		b.streak = nil
 	case stages.CapAborted, stages.PreflightAborted, stages.RecommendClose, stages.Interrupted, stages.BaseRed,
 		stages.CheckoutBlocked, stages.ResolvedOnMain, stages.AlreadyOnMain, stages.RunLive,
-		stages.CIPending, stages.SessionBlocked:
+		stages.CIPending, stages.SessionBlocked, stages.ChildrenResolved:
 		// neutral — blind by design
 	default:
 		b.streak = append(b.streak, key)

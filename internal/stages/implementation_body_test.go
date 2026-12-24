@@ -231,6 +231,61 @@ func TestImplementationSkipsWorkAlreadyMergedOnMain(t *testing.T) {
 	}
 }
 
+// #498, replayed: an umbrella whose every sub-issue had already merged under its
+// own number was still claimed, provisioned (about a minute of post_create),
+// base-gated (about two minutes) and sent to a sandbox, which spent its session
+// confirming each child and stopping as already resolved. Now an umbrella whose
+// every child the tracker reports done is not dispatched: no claim, no worktree,
+// no session, and its own Disposition for the loop to recommend close on.
+// --force dispatches it anyway, and one open child is work left to do.
+func TestImplementationSkipsAnUmbrellaWhoseChildrenAreAllDone(t *testing.T) {
+	umbrella := func(lastDone bool) ticket.Ticket {
+		return ticket.Ticket{
+			Identifier:  "#490",
+			Title:       "Umbrella",
+			Description: "- [ ] #491\n- [ ] #492\n",
+			SubIssues: []ticket.SubIssue{
+				{Identifier: "#491", Title: "first child", Done: true},
+				{Identifier: "#492", Title: "second child", Done: lastDone},
+			},
+		}
+	}
+
+	h, _ := fresh(t, "#490")
+	h.Trk.Ticket = umbrella(true)
+	res := Implementation(h, stageCfg(), stageLog(t, "#490"), Args{Identifier: "#490"})
+
+	if !res.OK || res.Disposition != ChildrenResolved {
+		t.Fatalf("an umbrella with every child done is a clean skip with its own Disposition, got %+v", res)
+	}
+	if !strings.Contains(res.ResolvedWhy, "#491") || !strings.Contains(res.ResolvedWhy, "#492") {
+		t.Errorf("ResolvedWhy = %q, want it to name the done children", res.ResolvedWhy)
+	}
+	if len(h.Trk.Claimed) != 0 || len(h.Agents) != 0 {
+		t.Errorf("the skip must cost no claim and no session; claimed=%v agents=%v", h.Trk.Claimed, labels(h.Agents))
+	}
+	if _, err := os.Stat(h.Worktree().Path()); !os.IsNotExist(err) {
+		t.Errorf("the skip must provision no worktree; stat %s: %v", h.Worktree().Path(), err)
+	}
+
+	for name, c := range map[string]struct {
+		lastDone, force bool
+	}{
+		"--force":    {lastDone: true, force: true},
+		"open child": {lastDone: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, repo := fresh(t, "#490")
+			h.Trk.Ticket = umbrella(c.lastDone)
+			h.AgentFn = commitsHandoff(h, repo)
+			res := Implementation(h, stageCfg(), stageLog(t, "#490"), Args{Identifier: "#490", Force: c.force})
+			if res.Disposition == ChildrenResolved || len(h.Agents) != 1 {
+				t.Errorf("must dispatch, got %+v with sessions %v", res, labels(h.Agents))
+			}
+		})
+	}
+}
+
 // #364: the envelope tells the session origin/main is already fetched and not
 // to fetch it, since the sandbox has no network and no credentials. So every
 // launch reads the remote's origin/main, fetched host-side by worktree

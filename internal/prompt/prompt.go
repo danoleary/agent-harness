@@ -696,15 +696,21 @@ func adrNumberSection(files []string) string {
 // child's spec, so it reaches for an unavailable tracker call, then guesses or
 // defers and under-delivers (the BEH-520 run shipped 1 of ~9 children). The harness
 // fetches each child host-side and inlines its full title + body here, clearly
-// delimited with its id. Empty when the ticket has no sub-issues.
+// delimited with its id. A child the tracker reports done is listed as done,
+// without its spec, so the session does not implement merged work again (#498).
+// Empty when the ticket has no sub-issues.
 func subIssuesSection(subs []ticket.SubIssue) string {
 	if len(subs) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("This is an umbrella/batch ticket: its real work lives in the sub-issues below, whose full specs are inlined here (already fetched for you — the sandbox CANNOT reach the issue tracker, so do NOT try to look them up). Implement EVERY sub-issue, not just the umbrella body above; if you defer one, say which and why in your handoff:")
+	b.WriteString("This is an umbrella/batch ticket: its real work lives in the sub-issues below, whose full specs are inlined here (already fetched for you — the sandbox CANNOT reach the issue tracker, so do NOT try to look them up). Implement EVERY sub-issue not marked done, not just the umbrella body above; one marked done is already completed in the tracker, so do not implement it again. If you defer one, say which and why in your handoff:")
 	for _, s := range subs {
 		b.WriteString("\n\n### " + s.Identifier + ": " + defang(s.Title))
+		if s.Done {
+			b.WriteString(" (done — already completed in the tracker; do not implement it)")
+			continue
+		}
 		if strings.TrimSpace(s.Description) != "" {
 			b.WriteString("\n\n" + defang(s.Description))
 		}

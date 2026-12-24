@@ -154,6 +154,10 @@ type issue struct {
 	// State is "open" or "closed"; read on a blocked_by dependency to decide
 	// whether it still blocks.
 	State string `json:"state"`
+	// StateReason is why a closed issue closed: "completed", "not_planned",
+	// "duplicate", or empty on one closed before GitHub recorded a reason. Read
+	// on a task-list child to decide whether it is done (#498).
+	StateReason string `json:"state_reason"`
 }
 
 // FetchTicket resolves a #number Key to the harness ticket shape via one issues
@@ -192,7 +196,9 @@ func (c *Client) FetchTicket(key string) (ticket.Ticket, error) {
 	return t, nil
 }
 
-// fetchChild resolves one task-list child issue to a SubIssue.
+// fetchChild resolves one task-list child issue to a SubIssue, done when it
+// closed as completed (#498). One closed as not planned or as a duplicate did not
+// deliver its work under its own number.
 func (c *Client) fetchChild(n int) (ticket.SubIssue, error) {
 	data, err := c.transport("GET", c.issuesPath(strconv.Itoa(n)), nil)
 	if err != nil {
@@ -206,5 +212,6 @@ func (c *Client) fetchChild(n int) (ticket.SubIssue, error) {
 		Identifier:  numberToKey(iss.Number),
 		Title:       iss.Title,
 		Description: iss.Body,
+		Done:        iss.State == "closed" && (iss.StateReason == "completed" || iss.StateReason == ""),
 	}, nil
 }

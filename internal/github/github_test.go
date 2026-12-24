@@ -3,6 +3,7 @@ package github
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -79,6 +80,35 @@ func TestFetchTicketMapsIssue(t *testing.T) {
 	}
 	if (*calls)[0].method != "GET" || (*calls)[0].path != "/repos/acme/widgets/issues/42" {
 		t.Errorf("call = %s %s, want GET /repos/acme/widgets/issues/42", (*calls)[0].method, (*calls)[0].path)
+	}
+}
+
+// #498: each child carries whether GitHub reports it completed, so an umbrella
+// whose children all merged is not dispatched. Only a closed issue closed as
+// completed (or closed before GitHub recorded a reason) is done: an open one, or
+// one closed as not planned or as a duplicate, is not.
+func TestFetchTicketReadsWhetherEachChildIsDone(t *testing.T) {
+	tr, _ := fakeTransport(map[string]any{
+		"GET /repos/acme/widgets/issues/10": map[string]any{
+			"number": 10, "title": "Umbrella",
+			"body": "- [ ] #41\n- [ ] #42\n- [ ] #43\n- [ ] #44\n- [ ] #45\n",
+		},
+		"GET /repos/acme/widgets/issues/41": map[string]any{"number": 41, "state": "closed", "state_reason": "completed"},
+		"GET /repos/acme/widgets/issues/42": map[string]any{"number": 42, "state": "closed"},
+		"GET /repos/acme/widgets/issues/43": map[string]any{"number": 43, "state": "open"},
+		"GET /repos/acme/widgets/issues/44": map[string]any{"number": 44, "state": "closed", "state_reason": "not_planned"},
+		"GET /repos/acme/widgets/issues/45": map[string]any{"number": 45, "state": "closed", "state_reason": "duplicate"},
+	})
+	got, err := NewClient(tr, "acme", "widgets", Options{}).FetchTicket("#10")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var done []bool
+	for _, s := range got.SubIssues {
+		done = append(done, s.Done)
+	}
+	if want := []bool{true, true, false, false, false}; !reflect.DeepEqual(done, want) {
+		t.Errorf("Done = %v, want %v", done, want)
 	}
 }
 

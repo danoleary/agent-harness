@@ -83,6 +83,39 @@ func TestFetchTicketMapsIssue(t *testing.T) {
 	}
 }
 
+// #498: each sub-task carries whether Jira files its status under the done
+// category, so an umbrella whose children all resolved is not dispatched.
+func TestFetchTicketReadsWhetherEachSubtaskIsDone(t *testing.T) {
+	status := func(category string) map[string]any {
+		return map[string]any{"statusCategory": map[string]any{"key": category}}
+	}
+	tr, _ := fakeTransport(map[string]any{
+		"GET /rest/api/2/issue/PROJ-10?fields=summary,description,subtasks,created": map[string]any{
+			"key": "PROJ-10",
+			"fields": map[string]any{
+				"summary": "Umbrella",
+				"subtasks": []any{
+					map[string]any{"key": "PROJ-45"},
+					map[string]any{"key": "PROJ-46"},
+				},
+			},
+		},
+		"GET /rest/api/2/issue/PROJ-45?fields=summary,description,status": map[string]any{
+			"key": "PROJ-45", "fields": map[string]any{"summary": "Child A", "status": status("done")},
+		},
+		"GET /rest/api/2/issue/PROJ-46?fields=summary,description,status": map[string]any{
+			"key": "PROJ-46", "fields": map[string]any{"summary": "Child B", "status": status("indeterminate")},
+		},
+	})
+	got, err := NewClient(tr, baseURL, Options{ProjectKey: "PROJ"}).FetchTicket("PROJ-10")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got.SubIssues) != 2 || !got.SubIssues[0].Done || got.SubIssues[1].Done {
+		t.Errorf("SubIssues = %+v, want PROJ-45 done and PROJ-46 not", got.SubIssues)
+	}
+}
+
 // TestFetchTicketPullsSubtaskChildren pins the LCD child normalisation: an
 // umbrella issue's sub-tasks are followed to their child issues and inlined as
 // SubIssues (each sub-task entry carries only key+summary, so its description is
@@ -101,10 +134,10 @@ func TestFetchTicketPullsSubtaskChildren(t *testing.T) {
 				},
 			},
 		},
-		"GET /rest/api/2/issue/PROJ-45?fields=summary,description": map[string]any{
+		"GET /rest/api/2/issue/PROJ-45?fields=summary,description,status": map[string]any{
 			"key": "PROJ-45", "fields": map[string]any{"summary": "Child A", "description": "body a"},
 		},
-		"GET /rest/api/2/issue/PROJ-46?fields=summary,description": map[string]any{
+		"GET /rest/api/2/issue/PROJ-46?fields=summary,description,status": map[string]any{
 			"key": "PROJ-46", "fields": map[string]any{"summary": "Child B", "description": "body b"},
 		},
 	})

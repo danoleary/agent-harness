@@ -621,6 +621,8 @@ func Run(d Deps) int {
 			d.handBlockedToHuman(key, outcome.BlockedWhy, outcome.BlockedQuestions)
 		case stages.AlreadyOnMain:
 			d.handMergedToHuman(key, outcome.ResolvedBy, outcome.ResolvedWhy)
+		case stages.ChildrenResolved:
+			d.handUmbrellaToHuman(key, outcome.ResolvedWhy)
 		case stages.RunLive:
 			d.leaveToLiveRun(key)
 		case stages.CIAuthFailed:
@@ -812,6 +814,19 @@ func (d Deps) handMergedToHuman(key, sha, subject string) {
 	d.Log.Structured(loopstream.Record{Kind: loopstream.KindRecommendClose, Ticket: key, Message: "loop — " + key + " already merged on main in " + shortSHA(sha) + "; handing it to a human to close — labelled blocked, left In Progress, not released (#331)"})
 	label := d.blockForClose(key)
 	d.comment(key, "Autonomous run skipped this ticket: commit `"+sha+"` on `main` (\""+subject+"\") already names it, so its work looks merged and no session was launched. Please confirm and close this ticket. If that commit does not fix it, remove the blocked label and say what is still missing; to dispatch it anyway, run `agent-harness pipeline "+key+" --force`. "+label)
+}
+
+// handUmbrellaToHuman settles a run the implementation stage skipped because the
+// ticket is an umbrella whose every sub-issue the tracker reports done (#498).
+// Its work landed under the children's numbers, so there is nothing to ship.
+// Releasing it would select it again; closing it would take the tracker's
+// children for the umbrella's own body, which a human should confirm. So, as for
+// AlreadyOnMain, the claim is kept, the ticket is labelled blocked, and the
+// breadcrumb recommends close and names the children.
+func (d Deps) handUmbrellaToHuman(key, children string) {
+	d.Log.Structured(loopstream.Record{Kind: loopstream.KindRecommendClose, Ticket: key, Message: "loop — " + key + " is an umbrella resolved by its sub-issues (" + children + "); handing it to a human to close — labelled blocked, left In Progress, not released (#498)"})
+	label := d.blockForClose(key)
+	d.comment(key, "Autonomous run skipped this umbrella ticket: every one of its sub-issues ("+children+") is already completed in the tracker, so its work looks done and no session was launched. Please confirm and close this ticket. If the umbrella still asks for work its sub-issues did not cover, remove the blocked label and say what is still missing; to dispatch it anyway, run `agent-harness pipeline "+key+" --force`. "+label)
 }
 
 // blockForClose labels a ticket blocked so selection passes over it while a human

@@ -2603,6 +2603,54 @@ func TestAlreadyOnMainSettlesTheTicketInOnePass(t *testing.T) {
 	}
 }
 
+// #498: an umbrella whose every child is done is skipped before any session.
+// As for AlreadyOnMain, one pass settles it: the claim is kept, the ticket is
+// labelled blocked with a recommend-close breadcrumb naming the children, and the
+// breaker does not count it.
+func TestChildrenResolvedSettlesTheUmbrellaInOnePass(t *testing.T) {
+	r := &recorder{}
+	var released, blocked, comments []string
+	runs := 0
+	code := Run(Deps{
+		Host: &fakeHost{stopRequested: stopAfter(4)},
+		Source: &fakeSource{
+			next: func() (string, bool) {
+				if len(blocked) > 0 {
+					return "", false
+				}
+				return "#490", true
+			},
+			release: func(id string) error { released = append(released, id); return nil },
+			block:   func(id string) error { blocked = append(blocked, id); return nil },
+			comment: func(id, body string) error { comments = append(comments, body); return nil },
+		},
+		Pipeline: &fakePipeline{
+			run: func(string) stages.Result {
+				runs++
+				return stages.Result{OK: true, Disposition: stages.ChildrenResolved, ResolvedWhy: "#491, #492"}
+			},
+		},
+		Limits: Limits{PollInterval: time.Minute, TickInterval: 2 * time.Second, MaxConsecutiveFailures: 1},
+		Clock:  testClock{sleep: func(time.Duration) {}},
+		Log:    r,
+	})
+	if code != 0 || runs != 1 {
+		t.Errorf("code = %d, runs = %d; want one pass and a clean stop", code, runs)
+	}
+	if len(released) != 0 {
+		t.Errorf("released = %v, want none: released, it is selected again", released)
+	}
+	if want := []string{"#490"}; !reflect.DeepEqual(blocked, want) {
+		t.Errorf("blocked = %v, want %v", blocked, want)
+	}
+	if len(comments) != 1 || !strings.Contains(comments[0], "#491, #492") || !strings.Contains(comments[0], "close") {
+		t.Errorf("comments = %q, want one recommend-close breadcrumb naming the children", comments)
+	}
+	if !r.saw("resolved by its sub-issues") || r.saw("circuit breaker") {
+		t.Errorf("events = %v, want the skip narrated and the breaker untouched", r.events)
+	}
+}
+
 // #366: a second run of a ticket whose run lock another live run holds launched
 // no session. The loop leaves the claim to the live run — releasing it would put
 // a ticket a run is still working back in Todo — tries no recovery, counts no

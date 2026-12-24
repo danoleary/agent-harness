@@ -116,7 +116,14 @@ type issue struct {
 		// Created is when the issue was filed, in Jira's own layout (#335).
 		Created string `json:"created"`
 		// Labels are read by selection only (the overlap check's escape label, #97).
-		Labels   []string `json:"labels"`
+		Labels []string `json:"labels"`
+		// Status is read on a sub-task only: its category says whether it is
+		// done (#498).
+		Status struct {
+			StatusCategory struct {
+				Key string `json:"key"`
+			} `json:"statusCategory"`
+		} `json:"status"`
 		Subtasks []struct {
 			Key    string `json:"key"`
 			Fields struct {
@@ -173,9 +180,10 @@ func jiraTime(s string) time.Time {
 	return t.UTC()
 }
 
-// fetchChild resolves one sub-task to a SubIssue (summary + description).
+// fetchChild resolves one sub-task to a SubIssue (summary + description), done
+// when Jira files its status under the done category (#498).
 func (c *Client) fetchChild(key string) (ticket.SubIssue, error) {
-	data, err := c.transport("GET", c.issuePath(key, "fields=summary,description"), nil)
+	data, err := c.transport("GET", c.issuePath(key, "fields=summary,description,status"), nil)
 	if err != nil {
 		return ticket.SubIssue{}, err
 	}
@@ -187,5 +195,6 @@ func (c *Client) fetchChild(key string) (ticket.SubIssue, error) {
 		Identifier:  iss.Key,
 		Title:       iss.Fields.Summary,
 		Description: iss.Fields.Description,
+		Done:        iss.Fields.Status.StatusCategory.Key == "done",
 	}, nil
 }

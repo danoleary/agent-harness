@@ -8,6 +8,7 @@ import (
 	"github.com/danoleary/agent-harness/internal/hostio"
 	"github.com/danoleary/agent-harness/internal/nowork"
 	"github.com/danoleary/agent-harness/internal/session"
+	"github.com/danoleary/agent-harness/internal/ticket"
 )
 
 // selectedAs is the fingerprint selection read the ticket as.
@@ -151,6 +152,24 @@ func TestImplementationRecordsTheMergeCommitOfWorkAlreadyOnMain(t *testing.T) {
 	Implementation(handPassed, cfg, stageLog(t, "PROJ-4"), Args{Identifier: "PROJ-4"})
 	if rec, ok := nowork.For(cfg).Read("PROJ-4"); ok {
 		t.Errorf("a hand-passed run records nothing, got %+v", rec)
+	}
+}
+
+// #498: the umbrella skip records the run too, so selection passes over the
+// umbrella until main moves or the ticket changes rather than dispatch it into
+// the same skip every poll. No commit resolves it, so the record names none.
+func TestImplementationRecordsAnUmbrellaWhoseChildrenAreAllDone(t *testing.T) {
+	h, _ := fresh(t, "#490")
+	h.Trk.Ticket = ticket.Ticket{Identifier: "#490", Title: "Umbrella", SubIssues: []ticket.SubIssue{{Identifier: "#491", Done: true}}}
+	cfg := sharedCfg(t)
+
+	res := Implementation(h, cfg, stageLog(t, "#490"), Args{Identifier: "#490", Selected: selectedAs})
+
+	if res.Disposition != ChildrenResolved {
+		t.Fatalf("got %+v, want ChildrenResolved", res)
+	}
+	if rec, ok := nowork.For(cfg).Read("#490"); !ok || rec.ResolvedBy != "" || rec.Ticket != selectedAs || rec.Base == "" {
+		t.Errorf("record = %+v, %v; want a plain no-work record on main", rec, ok)
 	}
 }
 
