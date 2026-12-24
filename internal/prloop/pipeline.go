@@ -221,9 +221,11 @@ func Fix(h hostio.Host, cfg config.Config, log *runlog.Logger, it Item, l config
 		log.Event(fmt.Sprintf("%s ↺ resuming from the recovery checkpoint %s an earlier attempt left on %s — unverified, and the session is told so (#246)", who, short(resumed.Checkpoint), short(resumed.Base)))
 		r.target.Checkpoint = &prompt.Checkpoint{Commit: resumed.Checkpoint, Base: resumed.Base}
 	}
-	if !fixes.Provision() {
-		return stages.Result{}
+	prep := fixes.Provision()
+	if !prep.OK {
+		return stages.Result{Err: prep.Err}
 	}
+	r.target.PostCreateFailed = prep.Failed
 
 	out = r.repair()
 	if r.sessions && l.Has(config.StepRetro) {
@@ -366,7 +368,11 @@ func (r *run) holdFix(hold *fix.InfraHold) stages.Result {
 	case tip != "":
 		r.log.Event(fmt.Sprintf("%s ⚑ saved the auto-fix %s of %s as a local ref, not pushed — the next run at this head re-gates it instead of watching CI and fixing it again (#500)", who, short(tip), short(head)))
 	}
-	r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the auto-fix is red twice with %s (exit %d): infra, not a test failure — nothing pushed; backing off %s before the loop works %s at %s again (#500)", who, hold.Gate, hold.Infra, hold.Exit, InfraCooldown, Key(r.it.PR.Number), short(head)))
+	failed := "is red twice with " + hold.Infra
+	if hold.NeverRan {
+		failed = "never ran, " + hold.Infra
+	}
+	r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the auto-fix %s (exit %d): infra, not a test failure — nothing pushed; backing off %s before the loop works %s at %s again (#500)", who, hold.Gate, failed, hold.Exit, InfraCooldown, Key(r.it.PR.Number), short(head)))
 	return stages.Result{InfraGate: hold.Gate}
 }
 
@@ -389,7 +395,7 @@ func (r *run) resolve() (out stages.Result, ok bool) {
 	conflict := fix.Conflict{
 		Target:   r.target,
 		Strategy: r.it.Strategy(),
-		Regate:   func() fix.GateResult { return r.fixes.ResolutionGates("gate") },
+		Regate:   func(e fix.Env) fix.GateResult { return e.ResolutionGates("gate") },
 	}
 	// Say what became of a saved resolution, so the run log shows the reuse path
 	// ran (#479).
@@ -459,7 +465,13 @@ func (r *run) resume(tip string) (out stages.Result, ok bool) {
 	if reason := r.fixes.Reinstall(head, nil); reason != "" {
 		return stages.Result{}, false
 	}
-	if gate := r.fixes.ResolutionGates("gate"); !gate.Green() || !wt.Clean() {
+	// The resolution stands on origin/main, so it runs the gates origin/main
+	// declares now (#509).
+	if gate := r.fixes.OnBase().ResolutionGates("gate"); !gate.Green() || !wt.Clean() {
+		if gate.NeverRan() && wt.Clean() {
+			r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the saved resolution never ran (exit %d): %s — infra, not a test failure; nothing pushed, and the resolution stays saved for the next run at this head (#507)", who, gate.FailedGate, gate.Outcome.ExitCode, gate.Infra))
+			return stages.Result{}, false
+		}
 		if gate.Infra != "" && wt.Clean() {
 			r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the saved resolution is red twice with %s (exit %d): infra, not a test failure — nothing pushed; the resolution stays saved for the next run at this head (#472)", who, gate.FailedGate, gate.Infra, gate.Outcome.ExitCode))
 			return stages.Result{}, false

@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -532,7 +534,7 @@ const (
 // is declared, so an image miss is resolved by building. Pull is a no-op (never
 // reached on the build path); pull-path tests construct PreflightConfig directly
 // with Dockerfile:"" and their own Pull.
-func pf(run func(string, ...string) ([]byte, error), build func(image, dockerfile, buildContext string) error, disk func(string) (uint64, error)) PreflightConfig {
+func pf(run func(string, ...string) ([]byte, error), build func(image, dockerfile, buildContext string, out io.Writer) error, disk func(string) (uint64, error)) PreflightConfig {
 	return PreflightConfig{
 		Image:        testImage,
 		Dockerfile:   testDockerfile,
@@ -591,8 +593,8 @@ func one(out []byte, err error) []reply { return []reply{{out, err}} }
 
 // noBuild is a builder that fails the test if invoked — for the paths where the
 // image is already present and no build should happen.
-func noBuild(t *testing.T) func(string, string, string) error {
-	return func(image, _, _ string) error {
+func noBuild(t *testing.T) func(string, string, string, io.Writer) error {
+	return func(image, _, _ string, _ io.Writer) error {
 		t.Helper()
 		t.Errorf("build should not be called when the image is present (image=%q)", image)
 		return nil
@@ -631,7 +633,7 @@ func TestPreflightSurfacesDaemonDownReason(t *testing.T) {
 func TestPreflightBuildsImageOnMiss(t *testing.T) {
 	var builtImage, builtDockerfile, builtContext string
 	builds := 0
-	build := func(image, dockerfile, buildContext string) error {
+	build := func(image, dockerfile, buildContext string, _ io.Writer) error {
 		builds++
 		builtImage, builtDockerfile, builtContext = image, dockerfile, buildContext
 		return nil
@@ -660,7 +662,7 @@ func TestPreflightSurfacesBuildFailure(t *testing.T) {
 		"info":  one([]byte("Server Version: 27.0.0"), nil),
 		"image": one([]byte("Error: No such image: herd-agent-harness:latest"), errFake),
 	}, nil)
-	build := func(string, string, string) error { return errFake }
+	build := func(string, string, string, io.Writer) error { return errFake }
 	err := Preflight(pf(run, build, plentyDisk))
 	if err == nil {
 		t.Fatal("Preflight should fail when the build fails")
@@ -680,7 +682,7 @@ func TestPreflightFailsWhenImageAbsentAfterBuild(t *testing.T) {
 		"info":  one([]byte("Server Version: 27.0.0"), nil),
 		"image": one([]byte("Error: No such image: herd-agent-harness:latest"), errFake),
 	}, nil)
-	build := func(string, string, string) error { return nil }
+	build := func(string, string, string, io.Writer) error { return nil }
 	err := Preflight(pf(run, build, plentyDisk))
 	if err == nil {
 		t.Fatal("Preflight should fail when the image is still absent after a 'successful' build")
@@ -708,7 +710,7 @@ func TestPreflightPullsImageOnMissWhenNoDockerfile(t *testing.T) {
 		Dockerfile:   "", // prebuilt ref => pull path
 		BuildContext: testContext,
 		Run:          run,
-		Build: func(string, string, string) error {
+		Build: func(string, string, string, io.Writer) error {
 			t.Errorf("build must not be called on the pull path")
 			return nil
 		},
@@ -754,7 +756,7 @@ func TestPreflightBuildsNotPullsWhenDockerfileGiven(t *testing.T) {
 			{[]byte(`[{"Id":"sha256:abc"}]`), nil},
 		},
 	}, nil)
-	pc := pf(run, func(string, string, string) error { return nil }, plentyDisk)
+	pc := pf(run, func(string, string, string, io.Writer) error { return nil }, plentyDisk)
 	pc.Pull = noPull(t) // fails the test if pull is called on the build path
 	if err := Preflight(pc); err != nil {
 		t.Fatalf("Preflight build path should pass, got: %v", err)
@@ -886,7 +888,7 @@ func TestPreflightAllowsLaunchAtTheFloor(t *testing.T) {
 
 // staleFixture writes a real Dockerfile so the staleness check has something to
 // fingerprint, and returns the build-path config for it plus that fingerprint.
-func staleFixture(t *testing.T, run func(string, ...string) ([]byte, error), build func(string, string, string) error) (PreflightConfig, string) {
+func staleFixture(t *testing.T, run func(string, ...string) ([]byte, error), build func(string, string, string, io.Writer) error) (PreflightConfig, string) {
 	t.Helper()
 	df := filepath.Join(t.TempDir(), "Dockerfile")
 	if err := os.WriteFile(df, []byte("FROM ghcr.io/danoleary/agent-harness-base:0.6.0\n"), 0o644); err != nil {
@@ -906,7 +908,7 @@ func staleFixture(t *testing.T, run func(string, ...string) ([]byte, error), bui
 // old base until they found `docker rmi` themselves.
 func TestPreflightRebuildsAnImageBuiltFromAnOlderDockerfile(t *testing.T) {
 	builds := 0
-	build := func(string, string, string) error { builds++; return nil }
+	build := func(string, string, string, io.Writer) error { builds++; return nil }
 	run := fakeDocker(map[string][]reply{
 		"info": one([]byte("Server Version: 27.0.0"), nil),
 		"image": {
@@ -930,7 +932,7 @@ func TestPreflightRebuildsAnUnlabelledImage(t *testing.T) {
 		"info":  one(nil, nil),
 		"image": {{nil, nil}, {[]byte("<no value>\n"), nil}},
 	}, nil)
-	pc, _ := staleFixture(t, run, func(string, string, string) error { builds++; return nil })
+	pc, _ := staleFixture(t, run, func(string, string, string, io.Writer) error { builds++; return nil })
 	if err := Preflight(pc); err != nil || builds != 1 {
 		t.Errorf("Preflight() = %v with %d builds, want nil and 1", err, builds)
 	}
@@ -956,7 +958,7 @@ func TestPreflightSurfacesAFailedRebuild(t *testing.T) {
 		"info":  one(nil, nil),
 		"image": {{nil, nil}, {[]byte("old\n"), nil}},
 	}, nil)
-	pc, _ := staleFixture(t, run, func(string, string, string) error { return errFake })
+	pc, _ := staleFixture(t, run, func(string, string, string, io.Writer) error { return errFake })
 	err := Preflight(pc)
 	if err == nil || !strings.Contains(err.Error(), "out of date") || !strings.Contains(err.Error(), "docker build") {
 		t.Errorf("Preflight() = %v, want an out-of-date rebuild failure with the manual command", err)
@@ -989,7 +991,7 @@ func TestPreflightNarratesAStaleRebuildWithItsDuration(t *testing.T) {
 	}, nil)
 	var events []string
 	built := false
-	pc, _ := staleFixture(t, run, func(string, string, string) error {
+	pc, _ := staleFixture(t, run, func(string, string, string, io.Writer) error {
 		if len(events) != 1 {
 			t.Errorf("the build-start event should be narrated before the build runs; events = %q", events)
 		}
@@ -1020,7 +1022,7 @@ func TestPreflightNarratesABuildOnMissAndItsFailure(t *testing.T) {
 		"image": one([]byte("Error: No such image: herd-agent-harness:latest"), errFake),
 	}, nil)
 	var events []string
-	pc := pf(run, func(string, string, string) error { return errFake }, plentyDisk)
+	pc := pf(run, func(string, string, string, io.Writer) error { return errFake }, plentyDisk)
 	pc.Narrate = func(m string) { events = append(events, m) }
 	pc.Now = steppingClock(42 * time.Second)
 	if err := Preflight(pc); err == nil {
@@ -1034,6 +1036,43 @@ func TestPreflightNarratesABuildOnMissAndItsFailure(t *testing.T) {
 	}
 	if !strings.Contains(events[1], "build failed after 42s") || !strings.Contains(events[1], errFake.Error()) {
 		t.Errorf("end event = %q, want the failure with its elapsed time and reason", events[1])
+	}
+}
+
+// #507: a branch image build failed after a few minutes, and the run log held
+// only its exit status. docker's output now goes to BuildLog as well as stderr,
+// and a failure's narration and error carry the file's path and its tail, so the
+// cause is in run.jsonl.
+func TestPreflightSavesAFailedBuildsOutputAndNarratesItsTail(t *testing.T) {
+	run := fakeDocker(map[string][]reply{
+		"info":  one(nil, nil),
+		"image": one([]byte("Error: No such image: herd-agent-harness:latest"), errFake),
+	}, nil)
+	build := func(_, _, _ string, out io.Writer) error {
+		fmt.Fprintln(out, "#7 [3/9] RUN corepack prepare pnpm@10.4.1 --activate")
+		fmt.Fprintln(out, "#7 ERROR: process \"/bin/sh -c corepack prepare pnpm@10.4.1 --activate\" did not complete successfully: exit code: 1")
+		return errors.New("exit status 1")
+	}
+	var events []string
+	pc := pf(run, build, plentyDisk)
+	pc.Narrate = func(m string) { events = append(events, m) }
+	pc.BuildLog = filepath.Join(t.TempDir(), "image-build.log")
+
+	err := Preflight(pc)
+
+	if err == nil {
+		t.Fatal("Preflight should fail when the build fails")
+	}
+	saved, rerr := os.ReadFile(pc.BuildLog)
+	if rerr != nil || !strings.Contains(string(saved), "corepack prepare pnpm@10.4.1") {
+		t.Fatalf("build log = %q, %v; want docker's output saved", saved, rerr)
+	}
+	for name, got := range map[string]string{"error": err.Error(), "narration": strings.Join(events, "\n")} {
+		for _, want := range []string{pc.BuildLog, "did not complete successfully: exit code: 1"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s = %q, want it to carry %q", name, got, want)
+			}
+		}
 	}
 }
 
@@ -1078,7 +1117,7 @@ func TestPreflightBuildsWithoutANarrator(t *testing.T) {
 		"info":  one(nil, nil),
 		"image": {{nil, nil}, {[]byte("old\n"), nil}},
 	}, nil)
-	pc, _ := staleFixture(t, run, func(string, string, string) error { return nil })
+	pc, _ := staleFixture(t, run, func(string, string, string, io.Writer) error { return nil })
 	if err := Preflight(pc); err != nil {
 		t.Errorf("Preflight() = %v, want nil", err)
 	}

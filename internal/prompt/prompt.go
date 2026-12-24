@@ -240,12 +240,16 @@ type Context struct {
 	Conflicted []string
 	// PostCreate is the Consumer's post_create, which the harness re-runs over a
 	// resolution that touches a lockfile (#514). RebaseFix names it to a session
-	// whose conflict holds one.
+	// whose conflict holds one, and a fix session is named it when it failed (#507).
 	PostCreate string
 	// Gates are the Consumer's host-side gates, in order. RebaseFix names them so
 	// the session can find the formatter whose check one of them runs (#473);
 	// Implement and Review hand on each one's list command (#496).
 	Gates []Gate
+	// PostCreateFailed is the exit the Consumer's post_create, PostCreate, failed
+	// with when the host provisioned this worktree for a fix session (#507). The
+	// fix envelopes say the dependencies are not installed; 0 says nothing.
+	PostCreateFailed int
 
 	// Alerts are the open Dependabot alerts on one package that a SecurityFix
 	// session fixes together (ADR-0040, decision 1).
@@ -857,11 +861,27 @@ func priorResolutionSteer(pr *PriorResolution) []string {
 	}
 }
 
-// withCheckpoint puts the checkpoint and prior-resolution steers right after a fix
-// prompt's opening paragraph (lines[0] and its blank line), before the session
-// reads its job.
+// postCreateFailedSteer tells a fix session the host's post_create failed in its
+// worktree (#507). In the incident the session met a tree with no installed
+// dependencies, and its offline install could not work: the branch moved the
+// package manager to a new major version, whose store and metadata cache the
+// image did not hold. Empty when post_create did not fail.
+func postCreateFailedSteer(exit int, command string) []string {
+	if exit == 0 {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("NOTE — THE WORKTREE IS NOT PROVISIONED: the harness ran the project's post_create (`%s`) in this worktree before the session and it exited %d, so its dependencies are not installed. Install them before you run a gate. An offline install, from the package store and metadata cache the sandbox image carries, can fail when this branch changes the package manager's version: the image holds only the old version's store. If you cannot install them, say so in your final report and do not commit a change you could not check.", defang(command), exit),
+		"",
+	}
+}
+
+// withCheckpoint puts the post_create, checkpoint and prior-resolution steers
+// right after a fix prompt's opening paragraph (lines[0] and its blank line),
+// before the session reads its job.
 func withCheckpoint(c Context, lines []string) []string {
-	steer := append(checkpointSteer(c.Checkpoint), priorResolutionSteer(c.PriorResolution)...)
+	steer := append(postCreateFailedSteer(c.PostCreateFailed, c.PostCreate), checkpointSteer(c.Checkpoint)...)
+	steer = append(steer, priorResolutionSteer(c.PriorResolution)...)
 	if steer == nil {
 		return lines
 	}

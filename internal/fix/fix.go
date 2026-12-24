@@ -86,6 +86,10 @@ type Target struct {
 	// Checkpoint, when set, is the recovery checkpoint the worktree starts from: an
 	// earlier attempt's saved, unverified work (#246), which the prompt names.
 	Checkpoint *prompt.Checkpoint
+	// PostCreateFailed is the exit post_create failed with when it provisioned the
+	// worktree ([Provisioned.Failed]); 0 when it passed or there is none. The
+	// prompt then says the dependencies are not installed (#507).
+	PostCreateFailed int
 }
 
 func (e Env) promptContext(t Target) prompt.Context {
@@ -93,32 +97,51 @@ func (e Env) promptContext(t Target) prompt.Context {
 		Ticket: t.Ticket, Slug: t.Slug, BranchPrefix: e.Cfg.BranchPrefix, Branch: t.Branch,
 		Tracker: e.Cfg.Tracker.Kind, WorktreePath: e.Host.Worktree().Path(),
 		Body: e.Cfg.Prompts.Fix, Checkpoint: t.Checkpoint,
+		PostCreateFailed: t.PostCreateFailed, PostCreate: e.Cfg.PostCreate,
 	}
 }
 
 // --- provisioning ------------------------------------------------------------
 
+// Provisioned is what provisioning a worktree found. OK is false when the run
+// must stop before any session, and Err then says why when the caller should
+// carry it. Failed is post_create's exit when it ran and failed, which only
+// warns: the session is told and installs in-session.
+type Provisioned struct {
+	OK     bool
+	Err    error
+	Failed int
+}
+
 // Provision runs the Consumer's post_create in the fresh worktree, so the sessions
 // and the gates open onto installed dependencies. A failed install only warns (a
-// session can install in-session), unless the shell could not run the command at
-// all, which no session can fix (#46). Both loops that work a worktree the ticket
+// session can install in-session, and Failed tells its prompt so, #507), unless
+// the shell could not run the command at all, which no session can fix (#46). A
+// branch whose own sandbox image failed to build stops here too: its gates have
+// no image to run in, so a session would work in the checkout's image for gates
+// that could never start (#507). Both loops that work a worktree the ticket
 // pipeline did not create share it.
-func (e Env) Provision() bool { return e.provisionIn(e.Host.Worktree().Path(), "prep") }
+func (e Env) Provision() Provisioned { return e.provisionIn(e.Host.Worktree().Path(), "prep") }
 
 // provisionIn is [Env.Provision] over the worktree at path, under label.
-func (e Env) provisionIn(path, label string) bool {
+func (e Env) provisionIn(path, label string) Provisioned {
 	if e.Cfg.PostCreate == "" {
-		return true
+		return Provisioned{OK: true}
 	}
 	res := e.Host.Shell(hostio.ShellRun{Label: label, Command: e.Cfg.PostCreate, WorktreePath: path, Cap: e.Cfg.ReviewTimeout})
+	if res.ImageFailed {
+		e.Log.Event(fmt.Sprintf("%s ✗ branch sandbox image build failed: %s — no session launched, nothing pushed (#507)", e.Who, res.DockerReason))
+		return Provisioned{Err: errors.New("branch sandbox image build failed: " + res.DockerReason)}
+	}
 	if missing, ok := verify.CommandUnrunnable(res.Outcome); ok {
 		e.Log.Event(fmt.Sprintf("%s ✗ post_create could not run (%q, exit %d) — fix the sandbox image's PATH; nothing pushed", e.Who, missing, res.ExitCode))
-		return false
+		return Provisioned{}
 	}
 	if res.ExitCode != 0 {
-		e.Log.Event(fmt.Sprintf("%s … warning: post_create exited %d — sessions will provision in-session if needed", e.Who, res.ExitCode))
+		e.Log.Event(fmt.Sprintf("%s … warning: post_create exited %d — sessions will provision in-session if needed, and are told so (#507)", e.Who, res.ExitCode))
+		return Provisioned{OK: true, Failed: res.ExitCode}
 	}
-	return true
+	return Provisioned{OK: true}
 }
 
 // reinstallStep labels the post_create run over a resolution that changed a
@@ -206,10 +229,45 @@ func (g GateResult) Green() bool { return g.Outcome.ExitCode == 0 }
 
 // Environmental reports whether a red gate failed for its environment, not its
 // tree, so its red says nothing about the tree: an OOM-kill or a failed launch
-// through its retries, its cap, or a package manager Corepack could not download
-// on the run and its re-run (#470).
+// through its retries, its cap, a package manager Corepack could not download
+// on the run and its re-run (#470), or a gate that never ran (#507, #509).
 func (g GateResult) Environmental() bool {
-	return !g.Green() && (g.Outcome.Retryable() || g.Outcome.CapKilled || g.Bootstrap)
+	return !g.Green() && (g.Outcome.Retryable() || g.Outcome.CapKilled || g.Bootstrap || g.NeverRan())
+}
+
+// NeverRan reports whether the failing gate's command never ran (#507, #509):
+// docker could not start its container (exit 125), its branch image could not be
+// built, or the shell could not find (127) or execute (126) the command. Its red
+// is no verdict on the tree, and Infra says which.
+func (g GateResult) NeverRan() bool { return !g.Green() && neverRan(g.Outcome) != "" }
+
+// neverRan is why a gate that ended in out never ran its command, or "" when it
+// did. Exit 125 is docker's own: the container never started, so it can never be
+// the gate's verdict. 127 and 126 are the shell's: the command it was handed was
+// not found, or found and not executable, which a gate config that names a
+// command the tree no longer has does too.
+func neverRan(out session.Outcome) string {
+	switch {
+	case out.ImageFailed:
+		return "the branch sandbox image build failed, so its container never started"
+	case out.ExitCode == sandbox.ExitCannotStart:
+		why := out.DockerReason
+		if why == "" {
+			why = "see its stderr"
+		}
+		return "the gate could not start: docker could not start its container (" + why + ")"
+	case out.ExitCode == 127:
+		if missing, _ := verify.CommandUnrunnable(out); missing != "" {
+			return fmt.Sprintf("gate command not found (%s)", missing)
+		}
+		return "gate command not found"
+	case out.ExitCode == 126:
+		if missing, _ := verify.CommandUnrunnable(out); missing != "" {
+			return fmt.Sprintf("gate command could not be executed (%s)", missing)
+		}
+		return "gate command could not be executed"
+	}
+	return ""
 }
 
 // KilledTwice reports whether the failing gate was killed on its run and on its
@@ -412,6 +470,15 @@ func (e Env) gatesIn(worktreePath string, gates []config.Gate, labelPrefix strin
 		}
 		r := e.Host.Shell(run)
 		run.Delay = 0
+		// A gate that never ran is no red at all: re-running it starts nothing, and
+		// it is named for what it is, never a test failure (#507, #509).
+		if cause := neverRan(r.Outcome); cause != "" {
+			e.Log.Event(fmt.Sprintf("%s ✗ gate %q never ran (exit %d): %s — infra, not a test failure; it says nothing of the tree (#507)", e.Who, g.Name, r.ExitCode, cause))
+			infra[g.Name] = cause
+			lastLog = r.Transcript
+			logs[g.Name] = r.Transcript
+			return r.Outcome
+		}
 		// Each red is narrated with its class (#312): infra, re-run once, or a test
 		// failure, which is final. An infra red that is red again is final too, and
 		// the re-run's log is classified as the first run's was, so a gate killed
@@ -582,11 +649,13 @@ func (i Inconclusive) fix() string {
 }
 
 // InfraHold is a committed fix a gate the environment failed held back (#500):
-// Gate failed twice with Infra, the last time exiting Exit.
+// Gate failed twice with Infra, the last time exiting Exit, or, when NeverRan,
+// could not start for it (#507).
 type InfraHold struct {
-	Gate  string
-	Infra string
-	Exit  int
+	Gate     string
+	Infra    string
+	Exit     int
+	NeverRan bool
 }
 
 // holdOn records gate's infra red as the hold on the fix, and returns the error
@@ -673,6 +742,9 @@ func (g *GatedCI) gate(before, label, what string) error {
 		g.env.Log.Event(fmt.Sprintf("%s · no code change from %s — skipping the host re-gate of the branch (#396)", g.env.Who, what))
 	default:
 		gate, killed = g.env.gatesThrough(label, fixed, true)
+	}
+	if gate.NeverRan() {
+		return g.neverRanError(gate, what, false)
 	}
 	if !gate.Green() {
 		if gate.Infra != "" {
@@ -781,6 +853,25 @@ func touched(conflicts, fixed []string, what string) string {
 	return fmt.Sprintf(" (files %s touched: %s)", what, strings.Join(mine, ", "))
 }
 
+// neverRanError refuses a fix whose gate never ran (#507): the push needs a gate
+// verdict and there is none, but nothing failed either, so the fix is kept
+// committed on the branch and the reason says the gate could not run, never that
+// a test failed. It is a plain error, not [ci.ErrFixRefused]: another session
+// would meet the same gate that cannot start. It sets Held, so a loop that saves a
+// held fix keeps this one too and re-gates it next run (#500). what names the fix.
+func (g *GatedCI) neverRanError(gate GateResult, what string, merged bool) error {
+	g.Held = &InfraHold{Gate: gate.FailedGate, Infra: gate.Infra, Exit: gate.Outcome.ExitCode, NeverRan: true}
+	wt := g.env.Host.Worktree()
+	head, _ := wt.HeadSHA()
+	over := ""
+	if merged {
+		over = " merged with " + gitpkg.BaseRef
+	}
+	reason := fmt.Sprintf("gate %q could not run over %s%s (exit %d): %s — infra, not a test failure; not pushing, and the fix stays committed on %s at %s", gate.FailedGate, what, over, gate.Outcome.ExitCode, gate.Infra, wt.Branch(), shortSHA(head))
+	g.env.Log.Event(g.env.Who + " ⏸ " + reason + " (#507)")
+	return errors.New(reason)
+}
+
 // accept records the gates killed twice over the fix being accepted as
 // inconclusive, and says in the run log that it is pushed without them.
 func (g *GatedCI) accept(killed []string, what string, merged bool) {
@@ -813,6 +904,9 @@ func (g *GatedCI) mergeGate(label, what string, fixed []string) ([]string, error
 	if err := e.Host.FetchMain(); err != nil {
 		e.Log.Event(e.Who + " … warning: could not refresh origin/main before gating the fix merged with it: " + err.Error())
 	}
+	// The merge carries origin/main's gate config, so it runs origin/main's gates
+	// (#509).
+	e = e.OnBase()
 	wt := e.Host.Worktree()
 	if wt.IsRebasedOnto(gitpkg.BaseRef) || wt.DocsOnly(e.Cfg.DocsOnlyExcludedRoots) {
 		return nil, nil
@@ -846,13 +940,16 @@ func (g *GatedCI) mergeGate(label, what string, fixed []string) ([]string, error
 		return nil, fmt.Errorf("%s conflicts with %s in %s%s — not pushing", what, gitpkg.BaseRef, strings.Join(m.Conflicts, ", "), touched(m.Conflicts, fixed, what))
 	}
 	e.Log.Event(fmt.Sprintf("%s · gating %s merged with %s, as CI checks it (#259)", e.Who, what, gitpkg.BaseRef))
-	if !e.provisionIn(m.Path(), "prep-"+strings.TrimPrefix(label, "gate-")+"-merge") {
+	if !e.provisionIn(m.Path(), "prep-"+strings.TrimPrefix(label, "gate-")+"-merge").OK {
 		return nil, fmt.Errorf("post_create could not run in the trial merge of %s — not pushing", what)
 	}
 	gate, killed := e.gatesPastKills(m.Path(), gates, label+"-merge", nil)
 	if gate.Green() {
 		g.merged = pair
 		return gateNames(killed), nil
+	}
+	if gate.NeverRan() {
+		return nil, g.neverRanError(gate, what, true)
 	}
 	if gate.Infra != "" {
 		return nil, g.holdOn(gate, what, " merged with "+gitpkg.BaseRef)
@@ -991,11 +1088,12 @@ func (s Strategy) String() string {
 
 // Conflict is one conflict to resolve: the branch, how to bring it onto its base,
 // and the gate re-run that must be green over the resolved tree before the caller
-// may push.
+// may push. Regate gates through the Env it is handed, whose gate list is the one
+// origin/main declares now that the branch is on it (#509).
 type Conflict struct {
 	Target
 	Strategy Strategy
-	Regate   func() GateResult
+	Regate   func(Env) GateResult
 	// Conflicted names the paths the harness's replay left unmerged, which the
 	// session is told; none means only GitHub reported the conflict (#403).
 	Conflicted []string
@@ -1156,17 +1254,26 @@ func (e Env) ResolveConflict(c Conflict) ConflictResult {
 // worktree was last provisioned. The resolution rewrote the tree, so any earlier
 // gate result is stale: push only on a green gate over a still-clean worktree. A
 // resolution that changed a lockfile is installed again first ([Env.Reinstall]).
+//
+// The branch now stands on origin/main, whose gate list can differ from the one
+// the run loaded at its start, so the re-gate, and any gate of the base, runs the
+// list origin/main declares now (#509).
 func (e Env) regate(c Conflict, before string, overlaps []Overlap) ConflictResult {
+	e = e.OnBase()
 	wt := e.Host.Worktree()
 	if reason := e.Reinstall(before, c.Conflicted); reason != "" {
 		return ConflictResult{Reason: reason, Overlaps: overlaps}
 	}
-	gate := c.Regate()
+	gate := c.Regate(e)
 	if gate.Infra != "" {
 		// Both runs died of the environment: the red is neither the branch's nor,
-		// gated under the same pressure, the base's (#472).
+		// gated under the same pressure, the base's (#472). A gate that never ran
+		// is neither too (#507, #509).
 		reason := fmt.Sprintf("post-resolution gate %q is red twice with %s (exit %d): infra, not a test failure", gate.FailedGate, gate.Infra, gate.Outcome.ExitCode)
-		if gate.KilledTwice() {
+		switch {
+		case gate.NeverRan():
+			reason = fmt.Sprintf("post-resolution gate %q never ran (exit %d): %s — infra, not a test failure", gate.FailedGate, gate.Outcome.ExitCode, gate.Infra)
+		case gate.KilledTwice():
 			reason = fmt.Sprintf("post-resolution gate %q was killed twice (likely OOM) (exit %d): infra, not a test failure", gate.FailedGate, gate.Outcome.ExitCode)
 		}
 		e.Log.Event(e.Who + " ⏸ " + reason + " — nothing pushed; the resolution is sound as far as the gate got (#472)")
@@ -1352,7 +1459,7 @@ func (e Env) redBase(regate GateResult) *BaseRed {
 			e.Log.Event(fmt.Sprintf("%s … warning: could not remove the trial base at %s: %v", e.Who, b.Path(), err))
 		}
 	}()
-	if !e.provisionIn(b.Path(), "prep-"+baseGateStep) {
+	if !e.provisionIn(b.Path(), "prep-"+baseGateStep).OK {
 		return nil
 	}
 	res := e.gatesIn(b.Path(), gates, baseGateStep, nil)
@@ -1375,6 +1482,50 @@ func (e Env) redBase(regate GateResult) *BaseRed {
 		return nil
 	}
 	return &BaseRed{SHA: sha, Verdict: v, Recorded: true, Gate: res}
+}
+
+// OnBase is e with the gate list origin/main's config.toml declares now
+// ([config.CommittedGates]), for gating a tree that stands on origin/main: a
+// branch rebased or merged onto it, or the base alone (#509). The run loaded its
+// gates once, at its start, and a main that has since removed a gate and its
+// script would otherwise have the removed gate exit 127 against the push. A gate
+// list that cannot be read leaves e as it was, and says so; with no checkout to
+// read it from, it leaves e as it was.
+func (e Env) OnBase() Env {
+	if e.Cfg.ProjectPath == "" {
+		return e
+	}
+	gates, err := config.CommittedGates(e.Cfg.ProjectPath)
+	if err != nil {
+		e.Log.Event(fmt.Sprintf("%s … warning: could not re-read the gate list from %s (%v) — gating with the list the run started with (#509)", e.Who, gitpkg.BaseRef, firstLine(err.Error())))
+		return e
+	}
+	var changes []string
+	for _, g := range e.Cfg.Gates {
+		if !slices.ContainsFunc(gates, func(n config.Gate) bool { return n.Name == g.Name }) {
+			changes = append(changes, fmt.Sprintf("no longer declares gate %q", g.Name))
+		}
+	}
+	for _, n := range gates {
+		i := slices.IndexFunc(e.Cfg.Gates, func(g config.Gate) bool { return g.Name == n.Name })
+		switch {
+		case i < 0:
+			changes = append(changes, fmt.Sprintf("declares the new gate %q", n.Name))
+		case e.Cfg.Gates[i].Command != n.Command:
+			changes = append(changes, fmt.Sprintf("changed the command of gate %q", n.Name))
+		}
+	}
+	if len(changes) > 0 {
+		e.Log.Event(fmt.Sprintf("%s · %s's gate list changed since the run loaded it: it %s — gating with %s's list (#509)", e.Who, gitpkg.BaseRef, strings.Join(changes, ", "), gitpkg.BaseRef))
+	}
+	e.Cfg.Gates = gates
+	return e
+}
+
+// firstLine is s up to its first newline.
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(s, "\n")
+	return line
 }
 
 // gateNamed is the configured Gate called name; zero when there is none.

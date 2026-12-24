@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -496,12 +497,14 @@ func gitStatArgs() []string {
 // silent hang. It is the production builder; Preflight tests inject a fake. The
 // dockerfile is passed with `-f` (so a Consumer's `.agent-harness/Dockerfile` is
 // found regardless of the context root's own `Dockerfile`), and buildContext is
-// the directory the build runs in.
+// the directory the build runs in. docker's output goes to out as well as stderr
+// when out is not nil, so a failed build leaves its cause in the run's log dir
+// (#507).
 //
 // The image is labelled with the Dockerfile's fingerprint (DockerfileLabel), which
 // is how Preflight later tells an image built from an older Dockerfile — a base
 // pin or claude CLI bump since — from a current one.
-func BuildImage(image, dockerfile, buildContext string) error {
+func BuildImage(image, dockerfile, buildContext string, out io.Writer) error {
 	fmt.Fprintf(os.Stderr,
 		"building sandbox image %q from %s (first run, pruned, or the Dockerfile changed; this takes a few minutes)…\n",
 		image, dockerfile,
@@ -513,8 +516,12 @@ func BuildImage(image, dockerfile, buildContext string) error {
 	cmd := exec.Command("docker", append(args, buildContext)...) // allow-unbounded-exec: docker build can take minutes, streams user-visible progress
 	// Build chatter is diagnostic, not harness output — keep it off stdout so a
 	// caller parsing stdout (e.g. --dry-run) stays clean.
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
+	var w io.Writer = os.Stderr
+	if out != nil {
+		w = io.MultiWriter(os.Stderr, out)
+	}
+	cmd.Stdout = w
+	cmd.Stderr = w
 	return cmd.Run()
 }
 
@@ -643,12 +650,17 @@ func PullImage(image string) error {
 // multi-minute rebuild shows in the run log rather than as an unexplained gap
 // between two events (#464); docker's own chatter stays on stderr. Now is the
 // clock that times it, time.Now when nil.
+//
+// BuildLog, when set, is the file a build's docker output is saved to. A failed
+// build's error then names it and carries its last lines, so the narration of the
+// failure puts the cause in the run log, not only its exit status (#507).
 type PreflightConfig struct {
 	Image        string
 	Dockerfile   string
 	BuildContext string
 	Run          func(name string, args ...string) ([]byte, error)
-	Build        func(image, dockerfile, buildContext string) error
+	Build        func(image, dockerfile, buildContext string, out io.Writer) error
+	BuildLog     string
 	Pull         func(image string) error
 	DiskFree     func(path string) (uint64, error)
 	Narrate      func(message string)
@@ -779,7 +791,7 @@ func (pc PreflightConfig) rebuildIfStale() error {
 	if err := pc.timed(
 		fmt.Sprintf("sandbox image %q is out of date — the Dockerfile changed since the image was built (%s); rebuilding it (this takes a few minutes)", pc.Image, pc.Dockerfile),
 		fmt.Sprintf("sandbox image %q", pc.Image), "rebuilt", "rebuild",
-		func() error { return pc.Build(pc.Image, pc.Dockerfile, pc.BuildContext) },
+		pc.build,
 	); err != nil {
 		return fmt.Errorf(
 			"sandbox image %q is out of date with %s and the rebuild failed — run `docker build -t %s -f %s %s` manually (%s)",
@@ -787,6 +799,35 @@ func (pc PreflightConfig) rebuildIfStale() error {
 		)
 	}
 	return nil
+}
+
+// buildLogTailLines bounds how much of a failed build's output its error carries.
+const buildLogTailLines = 20
+
+// build runs Build, saving its output to BuildLog when one is set. A failure
+// that left output there names the file and carries its last lines.
+func (pc PreflightConfig) build() error {
+	if pc.BuildLog == "" {
+		return pc.Build(pc.Image, pc.Dockerfile, pc.BuildContext, nil)
+	}
+	f, err := os.Create(pc.BuildLog)
+	if err != nil {
+		return pc.Build(pc.Image, pc.Dockerfile, pc.BuildContext, nil)
+	}
+	err = pc.Build(pc.Image, pc.Dockerfile, pc.BuildContext, f)
+	_ = f.Close()
+	if err == nil {
+		return nil
+	}
+	raw, rerr := os.ReadFile(pc.BuildLog)
+	if rerr != nil || strings.TrimSpace(string(raw)) == "" {
+		return err
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(lines) > buildLogTailLines {
+		lines = lines[len(lines)-buildLogTailLines:]
+	}
+	return fmt.Errorf("%w; docker build output saved to %s, last %d lines:\n%s", err, pc.BuildLog, len(lines), strings.Join(lines, "\n"))
 }
 
 // resolveMissingImage builds the image from the Consumer Dockerfile when one is
@@ -798,7 +839,7 @@ func (pc PreflightConfig) resolveMissingImage() error {
 		if err := pc.timed(
 			fmt.Sprintf("sandbox image %q missing — building it from %s (this takes a few minutes)", pc.Image, pc.Dockerfile),
 			subject, "built", "build",
-			func() error { return pc.Build(pc.Image, pc.Dockerfile, pc.BuildContext) },
+			pc.build,
 		); err != nil {
 			return fmt.Errorf(
 				"sandbox image %q missing and the build failed — run `docker build -t %s -f %s %s` manually (%s)",

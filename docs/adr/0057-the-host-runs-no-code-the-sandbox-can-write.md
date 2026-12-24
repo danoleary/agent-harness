@@ -4,6 +4,7 @@
 - Date: 2026-11-14
 - Amends: ADR-0002 (host-side git is hardened against the checkout's own config),
   ADR-0008 (a run reads `config.toml` from origin/main, not the working tree)
+- Extended by: ADR-0094 (a rebased branch re-reads origin/main's gate list)
 
 ## Context
 

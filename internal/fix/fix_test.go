@@ -139,7 +139,7 @@ func TestTheCIFixSessionStartsWithoutMCPServers(t *testing.T) {
 func TestFixSessionsStartInTheWorktree(t *testing.T) {
 	e, _ := conflictEnv(t, func(*gittest.Repo, *hostio.Fake) {})
 	_ = e.CI(Target{})(ci.FixInput{Logs: "FAIL src/Swatch.stories.tsx", LogAvailable: true})
-	_ = e.ResolveConflict(Conflict{Regate: func() GateResult { return GateResult{} }})
+	_ = e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return GateResult{} }})
 
 	h := e.Host.(*hostio.Fake)
 	if len(h.Agents) != 2 {

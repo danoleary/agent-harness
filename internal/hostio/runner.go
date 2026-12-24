@@ -136,7 +136,7 @@ func (r *Runner) Agent(a AgentRun) Result {
 func (r *Runner) Shell(s ShellRun) Result {
 	if err := r.ensureWorktreeImage(s.WorktreePath); err != nil {
 		reason := err.Error()
-		return Result{Outcome: session.Outcome{ExitCode: sandbox.ExitCannotStart, DockerReason: reason, StderrTail: reason}, Attempts: 1}
+		return Result{Outcome: session.Outcome{ExitCode: sandbox.ExitCannotStart, DockerReason: reason, StderrTail: reason, ImageFailed: true}, Attempts: 1}
 	}
 	createIsolatedPaths(s)
 	if s.Delay > 0 {
@@ -209,15 +209,25 @@ func (r *Runner) ShellPreview(s ShellRun) []string {
 // before a stage commits to a run (claiming the ticket, mutating tracker state).
 // A refusal is a setup error, so it ends by pointing at `agent-harness doctor`.
 func (r *Runner) Preflight() error {
-	return config.WithDoctorHint(r.ensureImage(r.narrated(sandbox.PreflightFor(r.cfg.Image, r.cfg.ProjectPath, r.cfg.Dockerfile))))
+	return config.WithDoctorHint(r.ensureImage(r.narrated(sandbox.PreflightFor(r.cfg.Image, r.cfg.ProjectPath, r.cfg.Dockerfile), imageBuildStep)))
 }
+
+// The steps the two images a run may build save their docker output under, as
+// step logs in the run's log dir (#507).
+const (
+	imageBuildStep       = "image-build"
+	branchImageBuildStep = "branch-image-build"
+)
 
 // narrated points pc's build/pull narration at this run's log, so a
 // multi-minute image build shows in run.jsonl with its reason and duration
-// rather than only on stderr (#464).
-func (r *Runner) narrated(pc sandbox.PreflightConfig) sandbox.PreflightConfig {
+// rather than only on stderr (#464), and saves a build's docker output as the
+// step log step, so a failed build's cause is on disk and its tail in run.jsonl
+// (#507).
+func (r *Runner) narrated(pc sandbox.PreflightConfig, step string) sandbox.PreflightConfig {
 	if r.log != nil {
 		pc.Narrate = r.log.Event
+		pc.BuildLog = filepath.Join(r.log.Dir, runlog.StepLogName(step, r.runID))
 	}
 	return pc
 }
@@ -238,7 +248,7 @@ func (r *Runner) ensureWorktreeImage(worktreePath string) error {
 	if r.log != nil {
 		r.log.Event(fmt.Sprintf("branch modifies the sandbox Dockerfile (%s) — running its worktree commands in %s, built from the branch (#61)", r.cfg.Dockerfile, image))
 	}
-	err := r.ensureImage(r.narrated(sandbox.PreflightFor(image, worktreePath, r.cfg.Dockerfile)))
+	err := r.ensureImage(r.narrated(sandbox.PreflightFor(image, worktreePath, r.cfg.Dockerfile), branchImageBuildStep))
 	if err != nil {
 		err = fmt.Errorf("branch modifies the sandbox Dockerfile (%s) and its image %s could not be prepared, so its prep and gates cannot run in the image they would ship: %w", r.cfg.Dockerfile, image, err)
 	}

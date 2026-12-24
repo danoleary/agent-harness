@@ -60,7 +60,7 @@ func green(hostio.ShellRun) session.Outcome { return session.Outcome{} }
 func TestAResolvedLockfileIsInstalledBeforeTheGatesRun(t *testing.T) {
 	e, h := lockfileConflictEnv(t, green)
 
-	res := e.ResolveConflict(Conflict{Conflicted: []string{"pnpm-lock.yaml"}, Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Conflicted: []string{"pnpm-lock.yaml"}, Regate: func(e Env) GateResult { return e.Gates("gate") }})
 
 	if !res.OK {
 		t.Fatalf("a lockfile that installs as committed, re-gated green, is clear to push, got %+v", res)
@@ -89,7 +89,7 @@ func TestAResolvedLockfileThatDoesNotInstallIsNotPushed(t *testing.T) {
 		return session.Outcome{}
 	})
 
-	res := e.ResolveConflict(Conflict{Conflicted: []string{"pnpm-lock.yaml"}, Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Conflicted: []string{"pnpm-lock.yaml"}, Regate: func(e Env) GateResult { return e.Gates("gate") }})
 
 	if res.OK || res.Resolved {
 		t.Fatalf("a resolved lockfile post_create cannot install must not be pushed or saved as a resolution, got %+v", res)
@@ -117,7 +117,7 @@ func TestAResolvedLockfileThatPostCreateRewritesIsNotPushed(t *testing.T) {
 		return session.Outcome{}
 	})
 
-	res := e.ResolveConflict(Conflict{Conflicted: []string{"pnpm-lock.yaml"}, Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Conflicted: []string{"pnpm-lock.yaml"}, Regate: func(e Env) GateResult { return e.Gates("gate") }})
 
 	if res.OK || res.Resolved {
 		t.Fatalf("a lockfile post_create rewrites must not be pushed or saved as a resolution, got %+v", res)
@@ -146,7 +146,7 @@ func TestAHostReplayThatBringsInALockfileChangeIsInstalledBeforeTheGatesRun(t *t
 	cfg.Gates = []config.Gate{{Name: "check", Command: "make check"}}
 	e := Env{Host: h, Cfg: cfg, Log: testLog(t), Who: "pr-fix"}
 
-	replay := e.ReplayOnBase(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	replay := e.ReplayOnBase(Conflict{Regate: func(e Env) GateResult { return e.Gates("gate") }})
 
 	if !replay.Replayed || !replay.Result.OK {
 		t.Fatalf("a clean replay re-gated green is clear to push, got %+v", replay)
@@ -162,7 +162,7 @@ func TestAResolutionThatChangesNoLockfileIsNotReinstalled(t *testing.T) {
 	e, h := redBaseEnv(t, green)
 	e.Cfg.PostCreate = frozenInstall
 
-	res := e.ResolveConflict(Conflict{Conflicted: []string{"proj-1.txt"}, Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Conflicted: []string{"proj-1.txt"}, Regate: func(e Env) GateResult { return e.Gates("gate") }})
 
 	if !res.OK {
 		t.Fatalf("want a green resolution, got %+v", res)

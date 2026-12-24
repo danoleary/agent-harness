@@ -53,7 +53,7 @@ func securityFix(c Context) string {
 		"",
 		gateBeforeCommitSteer,
 	)
-	return withFixBody(c, lines)
+	return withFixBody(c, withCheckpoint(c, lines))
 }
 
 // isGo reports whether the alerts are on a Go module. The loop works one package

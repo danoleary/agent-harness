@@ -167,6 +167,13 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 	} else {
 		log.Event("prepping worktree (post_create) before the review session")
 		res := h.Shell(prep)
+		// A branch whose own sandbox image failed to build has no image for its
+		// gates: a session would run in the checkout's image over gates that can
+		// never start. Stop before it launches (#507).
+		if res.ImageFailed {
+			log.Event("review ✗ branch sandbox image build failed: " + res.DockerReason + " — no review session launched, nothing pushed; keeping worktree (#507)")
+			return Result{OK: false}
+		}
 		// A prep the shell could not run at all is the environment, not a flaky
 		// install: the session's own container has a different PATH, so it cannot fix
 		// it, and the host gate would hit the same missing command. Stop before the
@@ -587,6 +594,8 @@ func Review(h hostio.Host, cfg config.Config, log *runlog.Logger, args Args) Res
 		// A gate the environment failed on its run and its re-run is told apart from
 		// a real red in the stage's own verdict line too (#472).
 		switch {
+		case gateRes.NeverRan():
+			gateClause += fmt.Sprintf(" — infra: the gate never ran (%s), not a test failure", gateRes.Infra)
 		case gateRes.KilledTwice():
 			gateClause += " — infra: gate killed twice (likely OOM), not a test failure"
 		case gateRes.Infra != "":
@@ -671,7 +680,7 @@ func resolveRebaseConflict(fixes fix.Env, target fix.Target, comment func(string
 	res := fixes.ResolveConflict(fix.Conflict{
 		Target:     target,
 		Strategy:   fix.Rebase,
-		Regate:     func() fix.GateResult { return fixes.ResolutionGates(gateLabel) },
+		Regate:     func(e fix.Env) fix.GateResult { return e.ResolutionGates(gateLabel) },
 		Conflicted: conflicted,
 	})
 	branch := fixes.Host.Worktree().Branch()
@@ -769,10 +778,11 @@ func reviewResolution(fixes fix.Env, comment func(string), base, head string, co
 		return ship.Resolution{}
 	}
 	// The post-resolution gate is already green over headBefore; a fix the scoped
-	// review committed is gated afresh, like any other review fix.
+	// review committed is gated afresh, like any other review fix, with the gates
+	// origin/main declares now, as the rebased branch stands on it (#509).
 	var gate session.Outcome
 	if headAfter, _ := wt.HeadSHA(); headAfter != headBefore {
-		gate = fixes.Gates(gateStep + "-resolution").Outcome
+		gate = fixes.OnBase().Gates(gateStep + "-resolution").Outcome
 	}
 	result := verify.Review(wt, gate, out)
 	if result.OK && !wt.IsRebasedOnto(gitpkg.BaseRef) {

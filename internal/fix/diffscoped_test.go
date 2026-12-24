@@ -60,7 +60,7 @@ func TestARedDiffScopedGateIsNotComparedOnTheBaseWithoutABaseCommand(t *testing.
 	e.Cfg.Gates = []config.Gate{storybookGate}
 	base, _ := h.Worktree().RefSHA("origin/main")
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.OK || res.BaseRed != nil || !res.Resolved {
 		t.Fatalf("want the branch's own red re-gate, got %+v", res)
@@ -91,7 +91,7 @@ func TestARedDiffScopedGateRunsItsBaseCommandOverTheBranchsPaths(t *testing.T) {
 		t.Fatalf("the resolved branch must differ from origin/main: %v %v", paths, err)
 	}
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult {
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult {
 		return GateResult{Outcome: session.Outcome{ExitCode: 1}, FailedGate: "test-storybook"}
 	}})
 
@@ -131,7 +131,7 @@ func TestARecordedGreenBaseDoesNotAnswerForADiffScopedGate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.BaseRed == nil || !res.BaseRed.Recorded {
 		t.Fatalf("want the base gated over the branch's targets and found red, got %+v", res)
@@ -152,7 +152,7 @@ func TestABaseRunThatRanZeroTestsIsInconclusive(t *testing.T) {
 	})
 	e.Cfg.Gates = []config.Gate{{Name: "check", Command: "make test-changed"}}
 
-	res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.Gates("gate") }})
+	res := e.ResolveConflict(Conflict{Regate: func(Env) GateResult { return e.Gates("gate") }})
 
 	if res.BaseRed != nil || res.OK {
 		t.Fatalf("an inconclusive base leaves the red re-gate the branch's, got %+v", res)

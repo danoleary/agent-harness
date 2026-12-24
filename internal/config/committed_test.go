@@ -74,3 +74,20 @@ func TestCommittedProjectNotOnMainSaysToPushIt(t *testing.T) {
 		}
 	}
 }
+
+// #509: a run reads its gate list once, at its start. After a rebase onto an
+// origin/main that removed a gate, the re-gate must run origin/main's list as it
+// is now, so CommittedGates re-reads it from the ref the last fetch left.
+func TestCommittedGatesReadsTheGateListOriginMainHasNow(t *testing.T) {
+	repo := committedCheckout(t)
+	repo.Merge(".agent-harness/config.toml", strings.Replace(committedTOML, "[[gates]]\nname = \"typecheck\"\ncommand = \"pnpm run typecheck\"\n", "", 1), "drop the typecheck gate")
+	repo.Git(repo.Dir, "fetch", "-q", "origin")
+
+	gates, err := CommittedGates(repo.Dir)
+	if err != nil {
+		t.Fatalf("CommittedGates: %v", err)
+	}
+	if len(gates) != 1 || gates[0].Name != "check" {
+		t.Errorf("gates = %+v, want origin/main's list: check alone", gates)
+	}
+}
