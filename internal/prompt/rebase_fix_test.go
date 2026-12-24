@@ -440,3 +440,21 @@ func TestRebaseFixTellsALockfileConflictToTakeOneSideForTheHarnessToInstall(t *t
 		})
 	}
 }
+
+// #501: a move-heavy resolution touched many test files, its scoped test run
+// passed the CLI's 10-minute foreground limit and was moved to the background,
+// and the session stopped on it, which killed it. Both variants give the touched
+// packages' tests a budget, and say to wait for a run that was moved anyway.
+func TestRebaseFixGivesTheResolutionsTestsABudget(t *testing.T) {
+	for _, merge := range []bool{false, true} {
+		p := For(RebaseFix, Context{Ticket: sample, Slug: "gh-501", BranchPrefix: "feat", WorktreePath: sampleWorktree, Merge: merge})
+		for _, want := range []string{
+			"the narrowest test pattern that covers the resolved hunks and finishes in under 10 minutes",
+			"wait for it before you stop",
+		} {
+			if !strings.Contains(p, want) {
+				t.Errorf("merge=%v: prompt missing %q", merge, want)
+			}
+		}
+	}
+}

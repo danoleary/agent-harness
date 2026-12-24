@@ -1248,3 +1248,34 @@ func TestReviewRelaunchesOverARealRedOnTheRegateOfAKilledGate(t *testing.T) {
 		t.Error("the re-launch's prompt must carry the re-gate's log, not the kill's")
 	}
 }
+
+// #501: the first gate over a resolved conflict was killed, so the unit gate
+// after it never ran and nothing tested the resolution. The push still holds over
+// the kill, but the gates after it run over the resolved tree.
+func TestReviewRunsTheGatesAfterAPostRebaseGateKilledTwice(t *testing.T) {
+	h, repo := handedOff(t, "PROJ-10")
+	repo.Conflict("proj-10")
+	resolvesConflicts(h, repo)
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if strings.Contains(s.Label, "postrebase") && s.Command == "pnpm lint" {
+			return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed"}
+		}
+		return session.Outcome{}
+	}
+	cfg := stageCfg()
+	cfg.Gates = []config.Gate{{Name: "lint", Command: "pnpm lint"}, {Name: "unit", Command: "pnpm test"}}
+
+	res := Review(h, cfg, stageLog(t, "PROJ-10"), Args{Identifier: "PROJ-10"})
+
+	if res.OK {
+		t.Fatalf("a re-gate with a gate killed twice ships nothing, got %+v", res)
+	}
+	ran := false
+	for _, s := range h.Shells {
+		ran = ran || (strings.Contains(s.Label, "postrebase") && strings.HasSuffix(s.Label, "-unit"))
+	}
+	if !ran {
+		t.Errorf("the unit gate after the killed lint never ran over the resolution: %v", h.Shells)
+	}
+	assertNothingPushed(t, h, repo)
+}

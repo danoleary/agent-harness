@@ -389,7 +389,7 @@ func (r *run) resolve() (out stages.Result, ok bool) {
 	conflict := fix.Conflict{
 		Target:   r.target,
 		Strategy: r.it.Strategy(),
-		Regate:   func() fix.GateResult { return r.fixes.Gates("gate") },
+		Regate:   func() fix.GateResult { return r.fixes.ResolutionGates("gate") },
 	}
 	// Say what became of a saved resolution, so the run log shows the reuse path
 	// ran (#479).
@@ -459,7 +459,7 @@ func (r *run) resume(tip string) (out stages.Result, ok bool) {
 	if reason := r.fixes.Reinstall(head, nil); reason != "" {
 		return stages.Result{}, false
 	}
-	if gate := r.fixes.Gates("gate"); !gate.Green() || !wt.Clean() {
+	if gate := r.fixes.ResolutionGates("gate"); !gate.Green() || !wt.Clean() {
 		if gate.Infra != "" && wt.Clean() {
 			r.log.Event(fmt.Sprintf("%s ⏸ gate %q over the saved resolution is red twice with %s (exit %d): infra, not a test failure — nothing pushed; the resolution stays saved for the next run at this head (#472)", who, gate.FailedGate, gate.Infra, gate.Outcome.ExitCode))
 			return stages.Result{}, false

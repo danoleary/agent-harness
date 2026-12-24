@@ -441,7 +441,10 @@ loop:
                  - content conflict -> NO dead-end (BEH-581): launch a sandboxed conflict-resolution
                      session over the worktree (rebase + resolve + commit, like the CI auto-fix),
                      verify ground truth (clean tree AND branch actually rebased — not abort-to-stale),
-                     re-run the host gate on the resolved tree; only then push. If it can't land a
+                     re-run the host gate on the resolved tree; only then push. A session that
+                     ended on its own background test run, which the CLI then killed, is logged
+                     unverified, and a gate killed twice still lets the gates after it run
+                     (#501, ADR-0093). If it can't land a
                      clean, re-gated rebase -> abort + KEEP worktree + Linear breadcrumb (a spending-cap
                      abort defers quietly). A genuine unresolvable conflict still ends with a human.
                      Then (#114, ADR-0035) compare the reviewed range with the resolved one: files

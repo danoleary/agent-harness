@@ -291,9 +291,23 @@ func (e Env) gates(labelPrefix string, fixed []string) GateResult {
 	return res
 }
 
+// ResolutionGates is [Env.Gates] for the re-gate over a resolved conflict
+// (#501): a gate killed on its run and its re-run still holds the push (#472,
+// ADR-0084), but the gates after it run, as [Env.gatesPastKills] runs them, so a
+// kill in the first gate does not leave the resolved tree's tests unrun. A red
+// of a later gate is the result, the branch's red; with none, the result is the
+// first gate killed twice, which the caller holds over as infra.
+func (e Env) ResolutionGates(labelPrefix string) GateResult {
+	res, killed := e.gatesThrough(labelPrefix, nil, true)
+	if !res.Green() || len(killed) == 0 {
+		return res
+	}
+	return killed[0]
+}
+
 // gatesThrough is gates; pastKills runs it as [Env.gatesPastKills] does, and
 // returns the gates it passed over as inconclusive.
-func (e Env) gatesThrough(labelPrefix string, fixed []string, pastKills bool) (GateResult, []string) {
+func (e Env) gatesThrough(labelPrefix string, fixed []string, pastKills bool) (GateResult, []GateResult) {
 	// A docs-only diff (root markdown / docs/**) feeds none of the gates, so the heavy
 	// host re-run validates nothing a prose edit could break — skip it and treat the
 	// gate as green (BEH-687). Read fresh here, not once up front: an earlier
@@ -318,15 +332,15 @@ func (e Env) gatesThrough(labelPrefix string, fixed []string, pastKills bool) (G
 // gatesPastKills is [Env.gatesIn], except that a gate killed on its run and on
 // its re-run is inconclusive, not red (#499): the kill says the host is short of
 // memory, not that the tree is wrong, so the gates after it still run, and only
-// a red of theirs is the result. It returns the names of the gates killed twice.
-func (e Env) gatesPastKills(worktreePath string, gates []config.Gate, labelPrefix string, fixed []string) (GateResult, []string) {
-	var killed []string
+// a red of theirs is the result. It returns the results of the gates killed twice.
+func (e Env) gatesPastKills(worktreePath string, gates []config.Gate, labelPrefix string, fixed []string) (GateResult, []GateResult) {
+	var killed []GateResult
 	for {
 		res := e.gatesIn(worktreePath, gates, labelPrefix, fixed)
 		if res.Green() || !res.KilledTwice() {
 			return res, killed
 		}
-		killed = append(killed, res.FailedGate)
+		killed = append(killed, res)
 		e.Log.Event(fmt.Sprintf("%s ⚠ gate %q is inconclusive: it was killed twice (likely OOM), so it neither passed nor failed the tree — running the gates after it (#499)", e.Who, res.FailedGate))
 		i := slices.IndexFunc(gates, func(g config.Gate) bool { return g.Name == res.FailedGate })
 		gates = gates[i+1:]
@@ -641,7 +655,7 @@ func (g *GatedCI) gate(before, label, what string) error {
 	g.Held = nil
 	wt := g.env.Host.Worktree()
 	var gate GateResult
-	var killed []string
+	var killed []GateResult
 	fixed, err := wt.ChangedSince(before)
 	if before == "" || err != nil {
 		fixed = nil
@@ -667,16 +681,25 @@ func (g *GatedCI) gate(before, label, what string) error {
 		return fmt.Errorf("gate %q is red over %s (exit %d) — not pushing", gate.FailedGate, what, gate.Outcome.ExitCode)
 	}
 	if unwatched != nil {
-		g.accept(killed, what, false)
+		g.accept(gateNames(killed), what, false)
 		return unwatched
 	}
 	killedMerged, err := g.mergeGate(label, what, fixed)
 	if err != nil {
 		return err
 	}
-	g.accept(killed, what, false)
+	g.accept(gateNames(killed), what, false)
 	g.accept(killedMerged, what, true)
 	return nil
+}
+
+// gateNames is the failing gate of each of rs.
+func gateNames(rs []GateResult) []string {
+	var names []string
+	for _, r := range rs {
+		names = append(names, r.FailedGate)
+	}
+	return names
 }
 
 // committedBeforeExit reports whether an auto-fix session that exited non-zero,
@@ -829,7 +852,7 @@ func (g *GatedCI) mergeGate(label, what string, fixed []string) ([]string, error
 	gate, killed := e.gatesPastKills(m.Path(), gates, label+"-merge", nil)
 	if gate.Green() {
 		g.merged = pair
-		return killed, nil
+		return gateNames(killed), nil
 	}
 	if gate.Infra != "" {
 		return nil, g.holdOn(gate, what, " merged with "+gitpkg.BaseRef)
@@ -1075,7 +1098,9 @@ const (
 // A session can also find nothing to resolve: the branch already sat on origin/main,
 // so its replay applied cleanly and left the content exactly as it was (#164). That
 // is logged as such, not as a resolved conflict, so the run log does not record a
-// resolution that never happened.
+// resolution that never happened. Nor is one whose session ended on its own
+// background test run, which the CLI killed (#501): it is logged unverified, and
+// the re-gate is all that checks it.
 //
 // What becomes of the worktree is the caller's to say: the review stage keeps it,
 // the PR loop removes it once clean (#252).
@@ -1116,7 +1141,9 @@ func (e Env) ResolveConflict(c Conflict) ConflictResult {
 		e.Log.Event(e.Who + " ✗ " + verdict.Reason + " — nothing pushed")
 		return ConflictResult{Reason: verdict.Reason}
 	}
-	if treeAfter, _ := wt.HeadTree(); onBase && treeBefore != "" && treeAfter == treeBefore {
+	if verdict.Unverified {
+		e.Log.Event(e.Who + " ⚠ " + verdict.Reason)
+	} else if treeAfter, _ := wt.HeadTree(); onBase && treeBefore != "" && treeAfter == treeBefore {
 		e.Log.Event(e.Who + " ✓ replay was clean in the sandbox — no conflict to resolve; the branch's content is unchanged on origin/main — re-gating before push (#164)")
 	} else {
 		e.Log.Event(e.Who + " ✓ " + verdict.Reason)

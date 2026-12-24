@@ -671,7 +671,7 @@ func resolveRebaseConflict(fixes fix.Env, target fix.Target, comment func(string
 	res := fixes.ResolveConflict(fix.Conflict{
 		Target:     target,
 		Strategy:   fix.Rebase,
-		Regate:     func() fix.GateResult { return fixes.Gates(gateLabel) },
+		Regate:     func() fix.GateResult { return fixes.ResolutionGates(gateLabel) },
 		Conflicted: conflicted,
 	})
 	branch := fixes.Host.Worktree().Branch()

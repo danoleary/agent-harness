@@ -27,14 +27,23 @@ func TestEveryStageSteersOffANeverEndingMonitorSource(t *testing.T) {
 			p := For(st, c)
 			for _, want := range []string{
 				"run_in_background",
-				"completion notification",
 				"never use `tail -f`",
 				"until-loop",
 				"exits on the run's summary line or its failure line",
+				// #501: a headless session ends at its last end_turn, and the CLI
+				// kills a background run still going then.
+				"never end your turn while a background command is still running",
+				"moved to the background",
+				"output file",
 			} {
 				if !strings.Contains(p, want) {
 					t.Errorf("stage %d resume %d merge %v prompt missing %q", st, r, v.merge, want)
 				}
+			}
+			// The #426 advice to end the turn and wait for the completion notice
+			// is what killed #501's test run.
+			if strings.Contains(p, "end your turn rather than poll") {
+				t.Errorf("stage %d resume %d merge %v prompt still says to end the turn on a background run", st, r, v.merge)
 			}
 		}
 	}

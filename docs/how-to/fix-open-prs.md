@@ -108,6 +108,13 @@ run on the dependencies the committed lockfile locks. If that install fails, as 
 frozen install does on a lockfile its manifests do not match, or rewrites the
 lockfile, nothing is pushed: regenerate the lockfile with a registry and push it
 yourself (#514, ADR-0086).
+The session runs the tests of the packages it resolved, with a budget of under
+10 minutes, and waits for a run the CLI moved to the background. A session that
+stops on such a run anyway has it killed, and the run log calls the resolution
+`unverified` rather than resolved. Either way the loop's re-gate decides the
+push. A Gate killed twice (likely OOM) over the resolved tree still holds the
+push, but the Gates after it run, so the tree's tests are not skipped (#501,
+ADR-0093).
 
 ## What it does to red CI
 

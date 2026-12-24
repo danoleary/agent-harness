@@ -620,3 +620,25 @@ func TestPumpStreamsTeesStderrIntoTheTranscriptByDefault(t *testing.T) {
 		t.Errorf("teed to %d files, want only the step log", len(log.files))
 	}
 }
+
+// #501: the rebasefix session's test run was moved to the background, the session
+// ended its turn to wait for it, and the headless CLI killed the run as the
+// session exited 0. The pump names the run the session ended on; a run that
+// completed where the session could read it is not named.
+func TestPumpStdoutNamesABackgroundRunKilledAtSessionEnd(t *testing.T) {
+	started := `{"type":"system","subtype":"task_started","task_id":"bq3x","description":"go test ./internal/fix/","task_type":"local_bash","is_backgrounded":false}`
+	moved := `{"type":"system","subtype":"task_updated","task_id":"bq3x","patch":{"is_backgrounded":true}}`
+	endTurn := `{"type":"assistant","message":{"content":[{"type":"text","text":"I'll report when the run finishes."}]}}`
+	killed := `{"type":"system","subtype":"task_updated","task_id":"bq3x","patch":{"status":"killed"}}`
+	stopped := `{"type":"system","subtype":"task_notification","task_id":"bq3x","status":"stopped","output_file":"/tmp/x.output","summary":"go test ./internal/fix/"}`
+	flags := pumpStdout(strings.NewReader(strings.Join([]string{started, moved, endTurn, lineResult, killed, stopped}, "\n")+"\n"), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
+	if want := []string{"go test ./internal/fix/"}; !slices.Equal(flags.lostBackground, want) {
+		t.Errorf("lostBackground = %q, want %q", flags.lostBackground, want)
+	}
+
+	completed := `{"type":"system","subtype":"task_notification","task_id":"bq3x","status":"completed","output_file":"/tmp/x.output","summary":"go test ./internal/fix/"}`
+	clean := pumpStdout(strings.NewReader(strings.Join([]string{started, moved, endTurn, completed, lineToolUse, lineResult}, "\n")+"\n"), "x.jsonl", false, &fakeLog{}, &bytes.Buffer{}, nil)
+	if len(clean.lostBackground) != 0 {
+		t.Errorf("a run the session read must not be named lost, got %q", clean.lostBackground)
+	}
+}

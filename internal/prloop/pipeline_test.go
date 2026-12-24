@@ -2188,3 +2188,68 @@ func TestFixKeepsACIFixWhoseMergeGateTheEnvironmentKilled(t *testing.T) {
 		t.Error("the fix must be saved for the next run")
 	}
 }
+
+// #501: a saved resolution's re-gate whose first gate is killed twice still runs
+// the gates after it, so the resolved tree's tests run; nothing ships over the
+// kill.
+func TestASavedResolutionsRegateRunsTheGatesAfterAGateKilledTwice(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(Conflict)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	conflictWithMain(repo, it.PR.HeadBranch)
+	red := true
+	cfg := pipelineCfg()
+	cfg.Gates = []config.Gate{{Name: "lint", Command: "pnpm lint"}, {Name: "unit", Command: "pnpm test"}}
+	if res := Fix(rebasingHost(t, repo, it, &red), cfg, pipelineLog(t), it, prDoctor()); res.OK {
+		t.Fatalf("a red re-gate pushes nothing, got %+v", res)
+	}
+
+	retry := rebasingHost(t, repo, it, &red)
+	retry.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Command == "pnpm lint" {
+			return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed"}
+		}
+		return session.Outcome{}
+	}
+	if res := Fix(retry, cfg, pipelineLog(t), it, prDoctor()); res.OK {
+		t.Fatalf("a re-gate killed twice pushes nothing, got %+v", res)
+	}
+	ran := false
+	for _, s := range retry.Shells {
+		ran = ran || s.Label == "gate-unit"
+	}
+	if !ran {
+		t.Errorf("the unit gate after the killed lint never ran over the saved resolution: %v", retry.Shells)
+	}
+}
+
+// #501, the PR loop's own resolution: the session resolved the conflict, and the
+// first gate of its re-gate was killed twice. The push holds over the kill, but
+// the gates after it run over the resolved tree.
+func TestAResolutionsRegateRunsTheGatesAfterAGateKilledTwice(t *testing.T) {
+	repo := gittest.New(t)
+	it := harnessItem(Conflict)
+	it.PR.HeadSHA = repo.Publish(it.PR.HeadBranch)
+	conflictWithMain(repo, it.PR.HeadBranch)
+	red := false
+	h := rebasingHost(t, repo, it, &red)
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if s.Command == "pnpm lint" {
+			return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed"}
+		}
+		return session.Outcome{}
+	}
+	cfg := pipelineCfg()
+	cfg.Gates = []config.Gate{{Name: "lint", Command: "pnpm lint"}, {Name: "unit", Command: "pnpm test"}}
+
+	if res := Fix(h, cfg, pipelineLog(t), it, prDoctor()); res.OK {
+		t.Fatalf("a re-gate killed twice pushes nothing, got %+v", res)
+	}
+	ran := false
+	for _, s := range h.Shells {
+		ran = ran || s.Label == "gate-unit"
+	}
+	if !ran {
+		t.Errorf("the unit gate after the killed lint never ran over the resolution: %v", h.Shells)
+	}
+}
