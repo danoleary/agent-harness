@@ -71,6 +71,14 @@ the host can reach — a CI log, a PR's checks, a tracker field — goes in the
 body itself, as what you read in the log dir, not as an instruction to fetch
 it.
 
+Every file, function, prompt block or config key a suggested fix names must
+exist: confirm it in the worktree first (grep for it or read it) before you
+describe it as something to change. When the fix needs a mechanism that does
+not exist yet, say it is new ("add a new … block to `internal/prompt`") rather
+than writing it as if it were already there. A fix that named "the sandbox
+capability notes that the prompt injects", a block that never existed, sent
+both the implementing and the reviewing session searching for it (#553).
+
 When the fix is a new ADR, name it by slug, never by number: other ADRs land
 while the ticket waits, and the session that writes it takes the next free
 number on `origin/main` (see `git ls-tree origin/main docs/adr/`), per

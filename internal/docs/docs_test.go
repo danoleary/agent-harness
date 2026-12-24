@@ -394,3 +394,26 @@ func TestTheTDDAndReviewSkillsCheckTheHowToForAChangedBehaviour(t *testing.T) {
 		}
 	}
 }
+
+// TestTheRetrospectiveSkillConfirmsEveryMechanismAFixNames pins the rule that a
+// finding's suggested fix names only what exists, or says it is new (#553): a
+// finding asked for a note in "the sandbox capability notes that the prompt
+// injects", a block that never existed, and both the implementing and the
+// reviewing session spent calls searching for it. /tdd's side says to treat a
+// mechanism a quick grep cannot find as absent and say so, not hunt further.
+func TestTheRetrospectiveSkillConfirmsEveryMechanismAFixNames(t *testing.T) {
+	root := repoRoot(t)
+	write := section(t, filepath.Join(root, ".claude/skills/retrospective/SKILL.md"), "3. Write findings")
+	for _, want := range []string{"file, function, prompt block or config key", "confirm", "grep", "new", "#553"} {
+		if !strings.Contains(write, want) {
+			t.Errorf("retrospective §3. Write findings does not mention %q; a suggested fix must name only a mechanism that exists, or say it is new", want)
+		}
+	}
+
+	before := section(t, filepath.Join(root, ".claude/skills/tdd/SKILL.md"), "Before writing code")
+	for _, want := range []string{"quick grep", "absent", "summary", "#553"} {
+		if !strings.Contains(before, want) {
+			t.Errorf("/tdd §Before writing code does not mention %q; say to treat a mechanism the ticket names but a grep cannot find as absent", want)
+		}
+	}
+}
