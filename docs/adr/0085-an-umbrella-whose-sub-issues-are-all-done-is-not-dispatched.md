@@ -1,4 +1,4 @@
-# ADR-0084: An umbrella whose sub-issues are all done is not dispatched
+# ADR-0085: An umbrella whose sub-issues are all done is not dispatched
 
 - Status: Accepted
 - Date: 2026-12-22

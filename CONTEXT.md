@@ -198,7 +198,7 @@ keeps the claim. The breaker stays blind (ADR-0056).
 **ChildrenResolved** means the ticket is an umbrella whose every sub-issue the
 tracker reports done, so the implementation stage launched no session: no claim,
 no worktree, no base gate. It is settled as AlreadyOnMain is, with the children
-named in the comment (ADR-0084).
+named in the comment (ADR-0085).
 **SessionBlocked** means the implementation session stopped because a human must
 decide something first, giving a reason and questions in `/findings/blocked.json`.
 Review does not run; the loop labels the ticket blocked, comments the reason and

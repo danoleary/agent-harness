@@ -573,7 +573,7 @@ loop:
   // An implementation that skipped the ticket because a commit on main names it makes the run
   // AlreadyOnMain; review and retrospective don't run, and the slice exits 0 (ADR-0056).
   // An implementation that skipped an umbrella whose every sub-issue is done makes the run
-  // ChildrenResolved, ending the slice the same way (ADR-0084).
+  // ChildrenResolved, ending the slice the same way (ADR-0085).
 
   // SPENDING-CAP ABORT is a control-flow signal, NOT a ticket failure (see invariant below).
   // Any stage aborted by an external Anthropic spending cap, with nothing shipped:
