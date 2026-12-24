@@ -38,7 +38,8 @@ verdict.**
   resolution's re-gate still hold over a gate killed twice (#472). Neither has
   a red CI check to fix, and the push there opens or rewrites the PR that CI
   then judges. The review gate re-runs such a gate host-side once more
-  instead of re-launching the review over it (ADR-0090).
+  instead of re-launching the review over it (ADR-0090). A conflict re-gate
+  does run the gates after the killed one, though, and still holds (ADR-0093).
 
 ## Alternatives considered
 

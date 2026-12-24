@@ -13,6 +13,8 @@ package verify
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/danoleary/agent-harness/internal/session"
 )
@@ -108,6 +110,12 @@ type Result struct {
 	// the ordinary failure shapes (no worktree, empty diff, or a healthy branch that
 	// failed for another reason). Set by [Tdd].
 	DisjointWorkTrapped bool
+	// Unverified marks a resolution accepted on ground truth whose session ended
+	// on the run it meant to check it with (#501): the headless CLI killed the run
+	// at session end, so nothing in the sandbox tested the resolved tree. OK stays
+	// true, since the host re-gates the tree before any push; the caller logs it
+	// as unverified, not as resolved. Set by [RebaseResolution].
+	Unverified bool
 }
 
 // Tdd decides whether a tdd session really did its job. Success requires both a
@@ -455,6 +463,11 @@ func PostRebasePush(g GroundTruth) Result {
 // the whole guard exists for: a CLEAN worktree still on the stale base, because
 // the session resolved nothing and `rebase --abort`ed — a clean tree alone would
 // wave that through and push a still-stale branch.
+//
+// A resolution that passes all of that but whose session ended on a background
+// run (session.Outcome.LostBackground, #501) is still OK, and Unverified: the
+// session's own check of the resolved tree was killed, so only the re-gate
+// stands between it and the push.
 func RebaseResolution(g GroundTruth, out session.Outcome) Result {
 	if out.SpendingCapAbort {
 		return Result{OK: false, SpendingCapAbort: true, Reason: "conflict-resolution session aborted before resolving — spending cap reached, retry after reset"}
@@ -467,6 +480,9 @@ func RebaseResolution(g GroundTruth, out session.Outcome) Result {
 	}
 	if !g.IsRebasedOnto(baseRef) {
 		return Result{OK: false, Reason: "conflict-resolution session left the branch on its stale base (origin/main is not an ancestor) — it aborted the rebase rather than resolving it"}
+	}
+	if len(out.LostBackground) > 0 {
+		return Result{OK: true, Unverified: true, Reason: fmt.Sprintf("conflict resolution unverified: the branch is rebased onto origin/main, but the session ended while its background run %s was still going and the CLI killed it, so nothing in the sandbox tested the resolved tree — re-gating before push (#501)", quoteAll(out.LostBackground))}
 	}
 	return Result{OK: true, Reason: "conflict resolved and branch rebased onto origin/main — re-gating before push"}
 }
@@ -502,4 +518,13 @@ func WorktreeReap(g GroundTruth, prExists func() bool) Result {
 		return Result{OK: false, Reason: "branch is pushed but has no PR; the committed-fix recovery needs the worktree to complete it"}
 	}
 	return Result{OK: true, Reason: "ticket clean (PR open + retrospective filed)"}
+}
+
+// quoteAll is each of s quoted, comma-separated.
+func quoteAll(s []string) string {
+	q := make([]string, len(s))
+	for i, v := range s {
+		q[i] = strconv.Quote(v)
+	}
+	return strings.Join(q, ", ")
 }

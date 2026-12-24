@@ -50,15 +50,25 @@ import (
 // carry one Consumer's toolchain to every other Consumer's agent.
 const bashQuirkSteer = "Sandbox bash quirk (BEH-401/BEH-598/BEH-601/BEH-645): the bundled Claude CLI's Bash tool can surface opaque errors that look like a bug in your command but are an environment artifact, in four ways. (1) It intermittently mangles a single Bash call that BOTH pipes into `head`/`tail` AND uses a command substitution like `cd \"$(...)\"`, producing errors like `head: invalid number of bytes: 'set -euo pipefail; ...'` or `cd: too many arguments`. (2) When a plain command exits non-zero BY DESIGN, the tool can collapse that into a bare `Error` string with the real exit code and stderr stripped — e.g. `git merge-base HEAD origin/main` exits 1 when two commits share no common ancestor, which is an expected signal, not a failure. (3) A `VAR=value; cmd \"$VAR\"` assignment-then-use within ONE Bash call can expand `$VAR` to the EMPTY string: the failure is silent (empty output) or surfaces as a path with the prefix missing (e.g. `\"$DP/dist\"` becomes `/dist` → `cannot access '/dist'`). `&&`-chaining the assignment to its use (`VAR=value && cmd \"$VAR\"`) expands fine; `;`-separating it is what drops the variable. (4) THE WORST, because it makes a GREEN gate look RED: chaining trailing statements onto a GATE command in one Bash call — e.g. `<gate command> > /tmp/gate.log 2>&1; echo exit=$?; grep -i error /tmp/gate.log | head` — can concatenate those trailing statements as ARGUMENTS onto the gate's own command, so the underlying tool receives `echo exit=$? grep …` where it expected files or targets. It then fails with an argument/target complaint (a formatter reporting it matched no input files, a test runner reporting an unknown target) and your task runner reports a non-zero lifecycle exit — a spurious failure on a gate that actually PASSED. Work around all four: run one command per Bash call, prefer absolute paths over `cd \"$(...)\"`, and don't tack `| head -n N` onto a compound command; when a plain command (not a gate — see below) returns a bare `Error`, do NOT assume it broke — re-run it capturing the exit code explicitly (append `; echo exit=$?`, or use `cmd || echo \"exit $?\"`) to tell an expected non-zero exit from a real failure; avoid intra-call shell variables — inline the absolute path, `&&`-chain instead of `;`, split into separate calls, or use the Grep/Glob tools with literal absolute paths; and run each configured verification gate as its OWN Bash call with NOTHING appended — no `; echo exit=$?`, no `> log 2>&1; grep … | head` — and take the tool's answer AS its exit status, because `$?` does not carry over to a later Bash call: a gate call that returns without the tool's `Error` marker (a bare `Error` or `Exit code N`) exited 0, a bare `(Bash completed with no output)` included, while a non-zero exit always comes back marked `Error` as in (2). So do NOT re-run a gate just to learn its exit status: on green move on, on red read the output it returned for the failure line; and if a gate reds with an argument/target complaint naming input it was never meant to receive, re-run it ALONE before treating it as a real failure. Retrying verbatim won't help in any case — split it up, inspect the exit code, drop the intra-call variable, or re-run the gate alone. Separately, inside a Bash call `grep` is ugrep (a shell function that re-execs the CLI's bundled copy), not GNU grep: a bounded repeat with a large bound such as `.{0,200}`, as in the context-window idiom `grep -aoE \".{0,200}<literal>.{0,300}\"` on a binary, fails with `ugrep: error: ... exceeds complexity limits`, and `LC_ALL=C` does not help, because ugrep still expands `.` to a UTF-8 multibyte class. That is the tool's limit, not a bug in your pattern: use a small bound, `grep -P`, `command grep` (GNU grep at /usr/bin/grep), or a Python byte search to show the context around a match."
 
-// backgroundWaitSteer is how a session waits on a long run (#426). A review
+// backgroundWaitSteer is how a session waits on a long run (#426, #501). A review
 // session ran its gate with run_in_background and also armed a Monitor on
 // `tail -f <log> | grep --line-buffered ...`. The gate ended and the session
 // reached end_turn, but `tail -f` never exits, so the CLI held the finished session
-// open until the Monitor's 10-minute expiry, idle time the session cap counts. The
-// CLI already wakes the session when a background command ends, so the steer says
-// to rely on that and, when a Monitor is needed at all, to give it a source that
-// ends with the run. Like bashQuirkSteer it is envelope content on every Stage.
-const backgroundWaitSteer = "Waiting on a long run: when you start a command with run_in_background, rely on its completion notification, which wakes you when the command ends; end your turn rather than poll, sleep or arm a Monitor for it. If you do arm a Monitor, never use `tail -f` as its source: `tail -f` never exits, so the Monitor stays armed after the run ends and keeps your finished session open until the Monitor expires, idle time that counts against the session's time cap. Give a Monitor a source that ends when the run ends instead, an until-loop that exits on the run's summary line or its failure line, e.g. `until grep -qE '<summary line>|<failure line>' <log>; do sleep 5; done; tail -n 20 <log>`."
+// open until the Monitor's 10-minute expiry, idle time the session cap counts. So
+// the steer said to give a Monitor a source that ends with the run, and to end the
+// turn and rely on the run's completion notice to wake the session.
+//
+// That last part is wrong for every session the harness runs (#501): each is
+// headless (`claude -p`), ends at its last end_turn, and has no loop that resumes
+// it. The pinned CLI kills a background shell still running then after a 5 s grace
+// ("print wind-down: killing background shell"). A rebasefix session's scoped test
+// run passed the 10-minute foreground limit, was moved to the background, and the
+// session ended its turn to wait for it: the run was killed and the session exited
+// 0 with its resolution untested. So the steer says never to end the turn on a
+// running background command, and to wait for one in the foreground, with a loop
+// bounded under that same limit. Like bashQuirkSteer it is envelope content on
+// every Stage.
+const backgroundWaitSteer = "Waiting on a long run: this session is headless and ends when you end your turn; nothing wakes it again. A background command still running then is killed a few seconds after you stop, and its result is lost. So never end your turn while a background command is still running: one you started with run_in_background, or a foreground Bash call that passed its 10-minute limit and was moved to the background. Run a narrower command that finishes in the foreground instead, or wait for the run in the foreground: a Bash call running an until-loop on the run's output file (the path the tool result named) that exits on the run's summary line or its failure line, bounded under the 10-minute limit so it is not moved to the background itself, e.g. `timeout 540 sh -c 'until grep -qE \"<summary line>|<failure line>\" <output file>; do sleep 10; done'; tail -n 20 <output file>`, called again until the run has ended. If you arm a Monitor to wait instead, never use `tail -f` as its source: `tail -f` never exits, so the Monitor stays armed after the run ends and keeps your finished session open until the Monitor expires, idle time that counts against the session's time cap. Give a Monitor a source that ends when the run ends, the same until-loop."
 
 // gateBeforeCommitSteer keeps a commit from racing the gate it depends on (#494).
 // An implementation session sent a type check and the slice's commit as two tool
@@ -1343,6 +1353,13 @@ func gateSelectionSection(gates []Gate) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// resolutionTestBudget bounds the touched packages' tests a conflict-resolution
+// session runs (#501). A move-heavy replay touches many test files, so "the
+// packages you touched" became a test run past the CLI's 10-minute foreground
+// limit, which moved it to the background, and the session stopped on it, which
+// killed it. backgroundWaitSteer says how to wait on a run that is moved anyway.
+const resolutionTestBudget = "Give those tests a budget: run the narrowest test pattern that covers the resolved hunks and finishes in under 10 minutes (the packages or test files the conflicted paths are in, not every package the replay moved). A Bash call past 10 minutes is moved to the background; if yours is, wait for it before you stop, as the paragraph on waiting on a long run below says. Ending your turn on it kills it, and then nothing in the sandbox tested your resolution."
+
 // formatResolution makes formatting the resolved tree a step a conflict-resolution
 // session never skips (#473). A hand-merged or regex-replaced hunk rarely matches
 // the project formatter, and the touched packages' build and tests do not check
@@ -1463,7 +1480,7 @@ func rebaseFix(c Context) string {
 		"",
 		"Do NOT run `git cherry-pick --abort` (or `git rebase --abort`) or otherwise give up — aborting would strand the branch on its stale base, which is exactly the dead-end this session exists to fix. If a hunk is genuinely impossible to reconcile, make your best-effort merge and leave a clear note in the commit; the harness re-runs the full gate host-side and watches CI, so a mistake surfaces there rather than silently shipping.",
 		"",
-		leaveFullGateToHost,
+		leaveFullGateToHost + " " + resolutionTestBudget,
 		"",
 		formatResolution(c, "If it changes anything, `git add` it and `git commit --amend --no-edit` it into the last replayed commit, or add one commit for it; `git status` must be clean when you stop."),
 		"",
@@ -1514,7 +1531,7 @@ func mergeFix(c Context) string {
 		"",
 		"Do NOT run `git merge --abort` or otherwise give up — aborting leaves the PR conflicting, which is exactly the dead-end this session exists to fix. If a hunk is genuinely impossible to reconcile, make your best-effort merge and say so in the merge commit message; the harness re-runs the full gate host-side and watches CI, so a mistake surfaces there rather than silently shipping.",
 		"",
-		leaveFullGateToHost,
+		leaveFullGateToHost + " " + resolutionTestBudget,
 		"",
 		formatResolution(c, "If it changes anything, `git add` it and add one commit for it on top of the merge (do not amend the merge); `git status` must be clean when you stop."),
 		"",

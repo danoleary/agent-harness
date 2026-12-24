@@ -2,6 +2,7 @@ package verify
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/danoleary/agent-harness/internal/session"
@@ -757,5 +758,25 @@ func TestRebaseResolutionFailsWhenNotRebased(t *testing.T) {
 	}
 	if !regexp.MustCompile(`(?i)rebas|abort|stale|base`).MatchString(r.Reason) {
 		t.Errorf("reason %q should explain the branch was not rebased onto base", r.Reason)
+	}
+}
+
+// #501, replayed: the rebasefix session resolved and committed cleanly, then
+// ended its turn while its test of the resolution ran in the background, and the
+// CLI killed the run as the session exited 0. The resolution is still accepted,
+// since the host re-gates it before any push, but it is unverified, not
+// "conflict resolved", and the reason names the run that was lost.
+func TestRebaseResolutionWhoseTestRunWasKilledIsUnverified(t *testing.T) {
+	out := session.Outcome{LostBackground: []string{"go test ./internal/fix/ ./internal/prloop/"}}
+	r := RebaseResolution(&truth{t: t, clean: true, rebased: true}, out)
+	if !r.OK || !r.Unverified {
+		t.Fatalf("want an accepted, unverified resolution, got %+v", r)
+	}
+	if strings.Contains(r.Reason, "conflict resolved") || !strings.Contains(r.Reason, "unverified") || !strings.Contains(r.Reason, "go test ./internal/fix/ ./internal/prloop/") {
+		t.Errorf("reason %q must call the resolution unverified and name the lost run", r.Reason)
+	}
+
+	if clean := RebaseResolution(&truth{t: t, clean: true, rebased: true}, session.Outcome{}); clean.Unverified {
+		t.Errorf("a session that lost no run is not unverified, got %+v", clean)
 	}
 }

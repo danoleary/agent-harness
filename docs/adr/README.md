@@ -100,3 +100,4 @@ catches a duplicate there.
 - [ADR-0090](0090-a-review-gate-killed-twice-is-re-run-host-side-not-handed-to-a-session.md): A review gate killed twice is re-run host-side, not handed to a session
 - [ADR-0091](0091-a-ticket-citing-an-adr-missing-from-origin-main-is-dispatched-with-a-warning.md): A ticket citing an ADR missing from origin/main is dispatched with a warning
 - [ADR-0092](0092-a-ci-fix-an-infra-killed-gate-held-back-is-saved-and-the-pr-backed-off.md): A CI fix an infra-killed gate held back is saved, and the PR backed off
+- [ADR-0093](0093-a-headless-session-never-ends-its-turn-on-a-background-run.md): A headless session never ends its turn on a background run, and a resolution whose run was killed is unverified

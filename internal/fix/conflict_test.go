@@ -390,3 +390,81 @@ func TestTheResolutionSessionIsToldTheConsumersGates(t *testing.T) {
 		t.Errorf("resolution prompt must name the Consumer's format gate %s", want)
 	}
 }
+
+// #501, replayed: the session resolved the conflict, then ended its turn while
+// its test of the resolution ran in the background, and the CLI killed the run
+// as the session exited 0. The run log must not say the conflict was resolved:
+// it says the resolution is unverified and names the lost run, and the re-gate
+// still decides the push.
+func TestAResolutionWhoseSessionLostItsTestRunIsLoggedUnverified(t *testing.T) {
+	e, repo := conflictEnv(t, func(repo *gittest.Repo, h *hostio.Fake) { repo.Resolve(h.Worktree()) })
+	repo.Conflict("proj-1")
+	if err := e.Host.FetchMain(); err != nil {
+		t.Fatal(err)
+	}
+	h := e.Host.(*hostio.Fake)
+	resolve := h.AgentFn
+	h.AgentFn = func(n int, run hostio.AgentRun) session.Outcome {
+		out := resolve(n, run)
+		out.LostBackground = []string{"go test ./internal/fix/ ./internal/prloop/"}
+		return out
+	}
+	regated := false
+
+	res := e.ResolveConflict(Conflict{Regate: func() GateResult { regated = true; return GateResult{} }})
+
+	if !res.OK || !regated {
+		t.Fatalf("an unverified resolution is still re-gated and, green, cleared to push; got %+v (regated %v)", res, regated)
+	}
+	got := runLog(t, e)
+	if strings.Contains(got, "conflict resolved") {
+		t.Errorf("run.jsonl must not claim the conflict was resolved; got %s", got)
+	}
+	if !strings.Contains(got, "⚠ conflict resolution unverified") || !strings.Contains(got, "go test ./internal/fix/ ./internal/prloop/") {
+		t.Errorf("run.jsonl must say the resolution is unverified and name the lost run; got %s", got)
+	}
+}
+
+// #501: the first host gate over the resolved tree was killed, so the unit gate
+// after it never ran, and no run anywhere tested the resolution. A gate killed
+// twice still holds the push (#472), but the gates after it run: green, the hold
+// stays the kill's; red, the red is the branch's.
+func TestAReGateKilledTwiceStillRunsTheGatesAfterIt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		unit      session.Outcome
+		wantInfra bool
+	}{
+		{"unit green", session.Outcome{}, true},
+		{"unit red", session.Outcome{ExitCode: 1, StderrTail: "--- FAIL: TestResolvedMerge"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, h := redBaseEnv(t, func(run hostio.ShellRun) session.Outcome {
+				if strings.HasSuffix(run.Label, "-unit") {
+					return tc.unit
+				}
+				return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed"}
+			})
+			e.Cfg.Gates = []config.Gate{{Name: "lint", Command: "make lint"}, {Name: "unit", Command: "make test"}}
+
+			res := e.ResolveConflict(Conflict{Regate: func() GateResult { return e.ResolutionGates("gate") }})
+
+			if res.OK || !res.Resolved {
+				t.Fatalf("a re-gate with a gate killed twice holds the push, got %+v", res)
+			}
+			ran := false
+			for _, s := range h.Shells {
+				ran = ran || s.Label == "gate-unit"
+			}
+			if !ran {
+				t.Errorf("the unit gate after the killed lint never ran: %+v", h.Shells)
+			}
+			if infra := strings.Contains(res.Reason, `"lint" was killed twice`); infra != tc.wantInfra {
+				t.Errorf("Reason = %q, want the double kill named: %v", res.Reason, tc.wantInfra)
+			}
+			if !tc.wantInfra && res.Gate.FailedGate != "unit" {
+				t.Errorf("FailedGate = %q, want the red unit gate", res.Gate.FailedGate)
+			}
+		})
+	}
+}

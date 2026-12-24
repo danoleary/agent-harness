@@ -148,6 +148,13 @@ type Outcome struct {
 	// infrastructure, so a caller waits for the API host to resolve and re-launches
 	// rather than reading the session's missing work as its failure.
 	APITransportError bool
+	// LostBackground names each background run the session ended on (#501): a
+	// headless session ends at its last end_turn, and the CLI kills a background
+	// run still going then, so the session exits 0 with the run's result lost
+	// (stream.BackgroundTasks). Whatever the session meant that run to check went
+	// unchecked in the sandbox, and a caller reads its work as unverified. Empty
+	// when every run it started ended where it could read it.
+	LostBackground []string
 	// DockerReason is docker's own error line on a launch failure (exit 125 —
 	// sandbox.ExitCannotStart), extracted from the stderr tail. It lets the caller
 	// tell a transient launch failure (overlay2/read-only-fs, BEH-542) from a
@@ -250,6 +257,7 @@ type streamFlags struct {
 	turnZeroNoOp         bool
 	noRealTurns          bool
 	apiTransportError    bool
+	lostBackground       []string
 }
 
 // realNow returns the current wall-clock time with the monotonic reading stripped
@@ -597,7 +605,7 @@ func Run(dockerArgs []string, opts Options) Outcome {
 		opts.Log.Event(sessionSummary(activeElapsed, discount, realNow().Sub(start), opts.Timeout))
 	}
 
-	return Outcome{ExitCode: exitCode, CapKilled: capKilled.Load(), UsagePolicyRefusal: flags.usagePolicyRefusal, SpendingCapAbort: flags.spendingCapAbort, SpendingCapResetTime: flags.spendingCapResetTime, ReviewVerdictEmitted: flags.reviewVerdictEmitted, ReviewBlocked: flags.reviewBlocked, ReviewQuotedBlocked: flags.reviewQuotedBlocked, ReviewDisposition: flags.reviewDisposition, TurnZeroNoOp: flags.turnZeroNoOp, NoRealTurns: flags.noRealTurns, APITransportError: flags.apiTransportError, DockerReason: dockerReason, StderrTail: strings.Join(tail, "\n")}
+	return Outcome{ExitCode: exitCode, CapKilled: capKilled.Load(), UsagePolicyRefusal: flags.usagePolicyRefusal, SpendingCapAbort: flags.spendingCapAbort, SpendingCapResetTime: flags.spendingCapResetTime, ReviewVerdictEmitted: flags.reviewVerdictEmitted, ReviewBlocked: flags.reviewBlocked, ReviewQuotedBlocked: flags.reviewQuotedBlocked, ReviewDisposition: flags.reviewDisposition, TurnZeroNoOp: flags.turnZeroNoOp, NoRealTurns: flags.noRealTurns, APITransportError: flags.apiTransportError, LostBackground: flags.lostBackground, DockerReason: dockerReason, StderrTail: strings.Join(tail, "\n")}
 }
 
 // stderrFile is the file the container's stderr is teed to.
@@ -641,11 +649,15 @@ func pumpStreams(stdout, stderr io.Reader, opts Options, echo io.Writer, retry *
 func pumpStdout(r io.Reader, transcriptFile string, verbose bool, log Logger, echo io.Writer, retry *retryWindows) streamFlags {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	var flags streamFlags
+	var (
+		flags streamFlags
+		tasks stream.BackgroundTasks
+	)
 	for sc.Scan() {
 		line := sc.Text()
 		log.TeeLine(transcriptFile, line)
 		retry.observe(stream.APIRetryEdge(line))
+		tasks.Observe(line)
 		if stream.IsUsagePolicyRefusal(line) {
 			flags.usagePolicyRefusal = true
 		}
@@ -695,6 +707,7 @@ func pumpStdout(r io.Reader, transcriptFile string, verbose bool, log Logger, ec
 			log.Structured(loopstream.Record{Kind: kind, Message: msg})
 		}
 	}
+	flags.lostBackground = tasks.LostAtEnd()
 	return flags
 }
 
