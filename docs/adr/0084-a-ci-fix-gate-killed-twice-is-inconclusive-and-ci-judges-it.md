@@ -37,7 +37,8 @@ verdict.**
 - **Elsewhere, unchanged.** The ticket loop's review gate and a conflict
   resolution's re-gate still hold over a gate killed twice (#472). Neither has
   a red CI check to fix, and the push there opens or rewrites the PR that CI
-  then judges.
+  then judges. The review gate re-runs such a gate host-side once more
+  instead of re-launching the review over it (ADR-0090).
 
 ## Alternatives considered
 

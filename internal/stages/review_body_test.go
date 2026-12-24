@@ -1139,3 +1139,112 @@ func TestReviewCarriesAReportedOverlapWithMainIntoThePRBody(t *testing.T) {
 		}
 	}
 }
+
+// #504, replayed: the review emitted a clear verdict, then the host gate "check"
+// was SIGKILLed on its run and on its re-run, and the stage logged it as infra.
+// It still re-launched the whole review session with the log tail, which could
+// fix nothing, and the gate passed on its next host run anyway. A gate killed
+// twice is now re-run host-side once more, after a wait for memory to free, and
+// no review session is re-launched over it: green there ships.
+func TestReviewRegatesAGateKilledTwiceHostSideInsteadOfRelaunchingTheReview(t *testing.T) {
+	h, _ := handedOff(t, "PROJ-504")
+	log := stageLog(t, "PROJ-504")
+	h.AgentOutcome = clearVerdict
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		switch s.Label {
+		case gateStep + "-check", gateStep + "-check-rerun":
+			return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed\nmake: *** [Makefile:40: lint] Error 2"}
+		}
+		return session.Outcome{}
+	}
+
+	res := Review(h, stageCfg(), log, Args{Identifier: "PROJ-504"})
+
+	if !res.OK || res.Disposition != Shipped {
+		t.Fatalf("a gate killed twice that passes its host re-run ships, got %+v", res)
+	}
+	if got := labels(h.Agents); len(got) != 1 {
+		t.Errorf("agent runs = %v, want no review re-launched over an infra kill", got)
+	}
+	var regate *hostio.ShellRun
+	for i, s := range h.Shells {
+		if s.Label == gateStep+"-killed-check" {
+			regate = &h.Shells[i]
+		}
+	}
+	if regate == nil {
+		t.Fatalf("shell runs = %v, want the killed gate re-run host-side", shellLabels(h.Shells))
+	}
+	if regate.Delay <= 0 {
+		t.Error("the host re-run of a killed gate must wait for memory to free first")
+	}
+	if said := narration(t, log); !strings.Contains(said, "not re-launching the review") {
+		t.Errorf("run.jsonl should say why no review is re-launched; got %s", said)
+	}
+}
+
+// A gate killed on its host re-run as well is still the environment's: nothing
+// ships, no review session is re-launched, and the verdict line says so.
+func TestReviewGateKilledOnEveryRunIsNotHandedToAReviewSession(t *testing.T) {
+	h, repo := handedOff(t, "PROJ-505")
+	log := stageLog(t, "PROJ-505")
+	h.AgentOutcome = clearVerdict
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		if strings.HasPrefix(s.Label, gateStep) {
+			return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed"}
+		}
+		return session.Outcome{}
+	}
+
+	res := Review(h, stageCfg(), log, Args{Identifier: "PROJ-505"})
+
+	if res.OK || res.Disposition == Shipped {
+		t.Fatalf("a gate killed on every run ships nothing, got %+v", res)
+	}
+	assertNothingPushed(t, h, repo)
+	if got := labels(h.Agents); len(got) != 1 {
+		t.Errorf("agent runs = %v, want no review re-launched over an infra kill", got)
+	}
+	var gates []string
+	for _, l := range shellLabels(h.Shells) {
+		if strings.HasPrefix(l, gateStep) {
+			gates = append(gates, l)
+		}
+	}
+	if len(gates) != 4 || gates[2] != gateStep+"-killed-check" || gates[3] != gateStep+"-killed-check-rerun" {
+		t.Errorf("gate runs = %v, want the run, its re-run and one host re-gate with its own re-run", gates)
+	}
+	if got := narration(t, log); !strings.Contains(got, `[gate \"check\"] — infra: gate killed twice (likely OOM), not a test failure`) {
+		t.Errorf("the verdict line must name the double kill; run.jsonl = %s", got)
+	}
+}
+
+// A host re-gate of a killed gate that comes back with a real red is the diff's
+// red, not the host's: it takes the #111 re-launch, handed the re-gate's log.
+func TestReviewRelaunchesOverARealRedOnTheRegateOfAKilledGate(t *testing.T) {
+	h, _ := handedOff(t, "PROJ-506")
+	log := stageLog(t, "PROJ-506")
+	h.AgentOutcome = clearVerdict
+	h.ShellFn = func(_ int, s hostio.ShellRun) session.Outcome {
+		switch s.Label {
+		case gateStep + "-check", gateStep + "-check-rerun":
+			return session.Outcome{ExitCode: 2, StderrTail: "golangci-lint: signal: killed"}
+		case gateStep + "-killed-check":
+			_ = os.WriteFile(filepath.Join(log.Dir, s.Label+".log"), []byte(redGateLog), 0o644)
+			return session.Outcome{ExitCode: 1}
+		}
+		return session.Outcome{}
+	}
+
+	res := Review(h, stageCfg(), log, Args{Identifier: "PROJ-506"})
+
+	if !res.OK || res.Disposition != Shipped {
+		t.Fatalf("a re-launch that turns the re-gate's real red green ships, got %+v", res)
+	}
+	if got := labels(h.Agents); len(got) != 2 || got[1] != reviewSession+"-gatefix" {
+		t.Fatalf("agent runs = %v, want the review re-launched once over the real red", got)
+	}
+	if !strings.Contains(h.Agents[1].Prompt, "--- FAIL: TestTheReviewFix") {
+		t.Error("the re-launch's prompt must carry the re-gate's log, not the kill's")
+	}
+}

@@ -322,3 +322,46 @@ func TestACIFixWhoseMergeGateWasKilledTwiceIsPushed(t *testing.T) {
 		t.Errorf("Inconclusive = %+v, want %+v", g.Inconclusive, want)
 	}
 }
+
+// #504: a gate killed on its run and its re-run is re-run once more, after a
+// longer wait for memory to free, from the killed gate on: the gates before it
+// passed over the same tree, and the review stage re-gates rather than handing
+// a session a kill it cannot fix.
+func TestRegateKilledReRunsTheKilledGateOnAfterAWait(t *testing.T) {
+	e, _, h := killedLint(t, session.Outcome{})
+	e.Cfg.Gates = append([]config.Gate{{Name: "build", Command: "make build"}}, e.Cfg.Gates...)
+	first := e.Gates("gate")
+	if !first.KilledTwice() || first.FailedGate != "lint" {
+		t.Fatalf("first = %+v, want lint killed twice", first)
+	}
+	h.Shells = nil
+
+	res := e.RegateKilled("gate-killed", first)
+
+	if runs := gateRuns(h); !reflect.DeepEqual(runs, []string{"gate-killed-lint", "gate-killed-lint-rerun"}) {
+		t.Errorf("gate runs = %v, want the killed lint and its re-run only", runs)
+	}
+	if h.Shells[0].Delay != gateKilledWait {
+		t.Errorf("the re-gate's first run waits %s, want %s", h.Shells[0].Delay, gateKilledWait)
+	}
+	if h.Shells[1].Delay != gateOOMBackoffBase {
+		t.Errorf("its re-run waits %s, want the usual %s", h.Shells[1].Delay, gateOOMBackoffBase)
+	}
+	if !res.KilledTwice() {
+		t.Errorf("res = %+v, want the lint still killed twice", res)
+	}
+}
+
+// A red that is not a double kill is no infra to wait out: it is returned as it
+// is, and nothing runs.
+func TestRegateKilledLeavesAnyOtherRedAlone(t *testing.T) {
+	e, _, h := killedLint(t, session.Outcome{})
+	red := GateResult{Outcome: session.Outcome{ExitCode: 1}, FailedGate: "format"}
+
+	if res := e.RegateKilled("gate-killed", red); !reflect.DeepEqual(res, red) {
+		t.Errorf("res = %+v, want %+v", res, red)
+	}
+	if len(h.Shells) != 0 {
+		t.Errorf("gate runs = %v, want none", gateRuns(h))
+	}
+}
