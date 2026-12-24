@@ -380,6 +380,10 @@ func TestCIFixSaysAStepTheSandboxSkipsOrCannotStartIsNotReproducedByAGreenRun(t 
 				t.Errorf("log available=%v: ci-fix prompt missing the unreproducible-step steer %q", available, want)
 			}
 		}
+		// The escape hatch's own last word must not forbid that commit.
+		if !regexp.MustCompile(`(?i)only commit a fix for a failure you actually reproduced, or, for a failing step the sandbox cannot run`).MatchString(p) {
+			t.Errorf("log available=%v: escape hatch still forbids committing a fix for a step the sandbox cannot run", available)
+		}
 		// It qualifies the escape hatch, so it must come before it.
 		if strings.Index(p, "green local run proves nothing") > strings.Index(p, "Escape hatch") {
 			t.Errorf("log available=%v: unreproducible-step steer comes after the escape hatch", available)
