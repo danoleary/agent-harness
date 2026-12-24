@@ -1212,6 +1212,12 @@ const browserTestSteer = "If the failing gate is a browser-backed test (a Storyb
 // duplicate until a second session merged origin/main anyway.
 const mergeRefSteer = "Before you diagnose, check origin/main. CI on a pull request tests the PR's merge ref — the branch merged into the current origin/main — not the branch alone, so a branch that is green locally can be red on CI because of what landed on origin/main since it was cut. The harness already fetched origin/main into this worktree before the session started; use that ref and do not try to fetch it again. If the failure does not reproduce on the branch alone, or the failing symbol or file was touched on origin/main since the merge-base (`git log HEAD..origin/main -- <path>`), reproduce it on a scratch merge: `git merge --no-commit --no-ff origin/main`, run the failing gate, then `git merge --abort` to return to the branch. When origin/main already fixes the failure, or conflicts with it (both sides now declare the same thing), resolve it by merging origin/main as a real commit (`git merge --no-ff origin/main`, resolving any conflict in favour of origin/main's version of the base fix), not with a parallel fix on the branch that duplicates what origin/main already did. Re-run the failing gate on that merge commit before you stop."
 
+// commitBeforeVerifySteer tells a CIFix session to commit before a long
+// verification run (#518): the session's cap can run out inside it, and the
+// harness gates and pushes what the session committed before it was killed, but
+// work still uncommitted is lost with the container.
+const commitBeforeVerifySteer = "Commit the fix before any long verification run (a full test suite, a build, a browser-backed run): your session's time cap can run out inside it. The harness gates and pushes the commits a session made before its cap killed it, so a committed fix survives the kill, and uncommitted work does not. If the run then shows the fix is wrong, fix forward in a further commit."
+
 // redOnRerunSteer tells a CI-fix session its check failed on two CI attempts of
 // the same commit (#397). A session that cannot reproduce such a failure locally
 // leaned toward no commit and a re-trigger, which leaves a check that fails
@@ -1251,6 +1257,8 @@ func ciFix(c Context) string {
 		defang(t.Description),
 		"",
 		"---",
+		"",
+		commitBeforeVerifySteer,
 		"",
 		"Commit the fix LOCALLY and stop there. Do NOT push, do NOT run `gh`, do NOT open or comment on a PR. The harness owns all remote git I/O (ADR-0002): after you commit, it re-pushes the branch and re-polls CI itself.",
 		"",

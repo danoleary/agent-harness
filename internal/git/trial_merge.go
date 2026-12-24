@@ -1,8 +1,10 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 )
 
@@ -53,6 +55,28 @@ func (w Worktree) TrialMerge(ref string) (TrialMerge, error) {
 	}
 	_ = m.Remove()
 	return TrialMerge{}, fmt.Errorf("merge %s into %s: %s", ref, shortSHA(head), gitSaid(out, err))
+}
+
+// MergeConflicts is the paths merging ref into rev would leave unmerged, none
+// when they merge cleanly: `git merge-tree --write-tree`, which takes about a
+// second and touches no worktree or ref (#508). It answers what a [TrialMerge]
+// would, before any gate runs, and over any commit, so the branch's tip before a
+// fix can be tested as well as its HEAD. git failing any other way is an error.
+func (w Worktree) MergeConflicts(rev, ref string) ([]string, error) {
+	out, err := w.output("git", "-C", w.path, "merge-tree", "--write-tree", "--name-only", "--no-messages", rev, ref)
+	if err == nil {
+		return nil, nil
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		return nil, fmt.Errorf("merge-tree %s with %s: %w", rev, ref, err)
+	}
+	// The first line is the tree git wrote; each line after it a conflicted path.
+	paths := pathLines(out)
+	if len(paths) < 2 {
+		return nil, fmt.Errorf("merge-tree %s with %s reported a conflict and named no path", rev, ref)
+	}
+	return paths[1:], nil
 }
 
 // TrialBase checks commit out alone, detached, in a scratch worktree at

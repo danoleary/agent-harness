@@ -122,7 +122,18 @@ and every Gate must be green. If any check fails, nothing is pushed. One
 exception: a Gate killed on its run and its re-run (likely out of memory) over a
 CI fix is inconclusive, not red. The Gates after it still run, and if none is red
 the fix is pushed, with a PR comment naming the Gate it went without; the PR's own
-CI runs the same check (#499, ADR-0084). After a push,
+CI runs the same check (#499, ADR-0084).
+
+Before any Gate runs over a CI fix, the loop tests the fix's merge with a freshly
+fetched `origin/main`, which takes about a second. A fix whose own commits
+conflict is refused at once, and the refusal names the conflicted files the fix
+touched. When the PR head from before the fix already conflicts, because `main`
+moved while the session ran, the fix is not the cause: the loop gates it on the
+branch alone and pushes it on its own, and the next run resolves the conflict
+and re-gates the fix with it. GitHub runs no CI on a conflicting PR, so the loop
+does not wait for CI after that push. A CI-fix session that exits non-zero, its
+time cap included, after it committed over a clean tree still has its commits
+gated, and pushed if they pass (#508, #518, ADR-0089). After a push,
 the loop watches CI until it passes or fails, then runs the retrospective over the
 session transcripts. While a run is in its worktree, `.claude/worktrees/pr-<n>`,
 the worktree is locked (`git worktree list` shows it `locked`). A

@@ -241,8 +241,40 @@ func TestFixRunsTheCIFixSessionAndGatesItsCommit(t *testing.T) {
 	if !strings.Contains(h.Agents[0].Prompt, "FAIL TestThing") || !strings.Contains(h.Agents[0].Prompt, "`feat/gh-7`") {
 		t.Error("the CIFix session gets the failing logs and the PR's branch")
 	}
-	if !strings.Contains(calls(h), "agent cifix-1|shell gate-cifix1-check|") {
+	if !strings.Contains(calls(h), "agent cifix-1|fetch-main|shell gate-cifix1-check|") {
 		t.Errorf("the gates must run over the committed fix; calls = %v", h.Calls)
+	}
+}
+
+// #508: origin/main moved while the CIFix session ran, and the PR head from
+// before the fix now conflicts with it. The fix is not the cause, so it is gated
+// on the branch and pushed on its own, and the run counts as a push: the next
+// run finds the PR conflicting and resolves it.
+func TestFixPushesACIFixOverAPRHeadThatAlreadyConflicts(t *testing.T) {
+	h, it, repo := prHost(t, harnessItem(CIRed))
+	h.AgentFn = func(_ int, run hostio.AgentRun) session.Outcome {
+		if run.Label == "cifix-1" {
+			conflictWithMain(repo, it.PR.HeadBranch)
+			repo.Commit(h.Worktree(), "thing.go", "package thing\n", "Fix TestThing")
+		}
+		return session.Outcome{}
+	}
+	var fixErr error
+	h.CIFn = func(w hostio.CIWatch) ci.Outcome {
+		fixErr = w.Fix(ci.FixInput{Logs: "FAIL TestThing", LogAvailable: true})
+		return ci.Outcome{Reason: "pushed the auto-fix without watching CI for it: " + fixErr.Error()}
+	}
+
+	res := Fix(h, pipelineCfg(), pipelineLog(t), it, prDoctor())
+
+	if !errors.Is(fixErr, ci.ErrPushUnwatched) {
+		t.Fatalf("err = %v, want the fix pushed unwatched", fixErr)
+	}
+	if res.Disposition != stages.Shipped {
+		t.Errorf("Disposition = %v, want Shipped: the fix is pushed", res.Disposition)
+	}
+	if got := calls(h); !strings.Contains(got, "shell gate-cifix1-check|") || strings.Contains(got, "merge-check") {
+		t.Errorf("want the branch gate alone over the fix; calls = %v", h.Calls)
 	}
 }
 
@@ -481,7 +513,7 @@ func TestFixRefusesACIFixWhoseMergeWithMainFailsTheGates(t *testing.T) {
 		t.Errorf("a refused fix pushed nothing, so the run is no-PR, got %+v", res)
 	}
 	got := calls(h)
-	if !strings.Contains(got, "agent cifix-1|shell gate-cifix1-check|") || !strings.Contains(got, "shell gate-cifix1-merge-check|") {
+	if !strings.Contains(got, "agent cifix-1|fetch-main|shell gate-cifix1-check|") || !strings.Contains(got, "shell gate-cifix1-merge-check|") {
 		t.Errorf("the branch gate, then the merge gate, run over the fix; calls = %v", h.Calls)
 	}
 	var cifix2 string

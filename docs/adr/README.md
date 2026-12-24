@@ -96,3 +96,4 @@ catches a duplicate there.
 - [ADR-0086](0086-a-resolution-that-touches-a-lockfile-is-installed-before-it-is-gated.md): A resolution that touches a lockfile is installed with post_create before it is gated
 - [ADR-0087](0087-an-umbrella-whose-sub-issues-are-all-done-is-not-dispatched.md): An umbrella whose sub-issues are all done is not dispatched
 - [ADR-0088](0088-a-replay-keeps-the-branchs-empty-handoff-commits.md): A replay keeps the branch's empty handoff commits
+- [ADR-0089](0089-a-ci-fix-is-tested-for-conflicts-before-its-gates-and-a-pre-existing-conflict-does-not-drop-it.md): A CI fix is tested for conflicts before its gates, and a conflict the PR head already had does not drop it
