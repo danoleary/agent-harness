@@ -82,6 +82,27 @@ const backgroundWaitSteer = "Waiting on a long run: this session is headless and
 // on every Stage that hands off a commit.
 const gateBeforeCommitSteer = "A commit waits for the gate it depends on: when a commit should land only on a green gate (a type check or narrow test run after a green test, a build), never send the gate and that commit as parallel tool calls in the same turn. Parallel calls run at the same time, so the commit lands even when the gate goes red, and the branch then carries a red commit and a repair commit after it. Run the gate as its own call, read its result, and commit in a later turn; on red, fix the slice first. This does not forbid a commit your instructions ask for on purpose before a gate runs, so the session's time cap cannot lose the work (commit, run the gate, then amend or fix forward): that commit does not wait on the gate's result."
 
+// sharedSteers are the envelope steers every Stage carries, and commitSteers the
+// ones only a Stage that hands off a commit carries. Every builder takes them from
+// envelopeSteers rather than listing them, so a steer added here reaches every
+// Stage it belongs on: #494 wired gateBeforeCommitSteer by hand and missed the
+// conflict-resolution builders (#528).
+var (
+	sharedSteers = []string{bashQuirkSteer, backgroundWaitSteer}
+	commitSteers = []string{gateBeforeCommitSteer}
+)
+
+// envelopeSteers is the shared steers, and the commit steers when commits is
+// set, separated by blank lines: one join section, or one element of a builder's
+// line list.
+func envelopeSteers(commits bool) string {
+	steers := sharedSteers
+	if commits {
+		steers = append(append([]string{}, sharedSteers...), commitSteers...)
+	}
+	return join(steers...)
+}
+
 // Stage names which sandboxed session a prompt drives. It is the one axis the
 // caller chooses; everything that varies within a Stage (resume state, filed
 // findings, CI logs) is a field of Context, so a new variant costs no interface.
@@ -536,9 +557,7 @@ func tddFooter(id, kind, branchPrefix, slug string) string {
 		branchHandoffContract(branchPrefix, slug),
 		trackerOffSteer(id, kind),
 		implementFindingsSteer,
-		bashQuirkSteer,
-		backgroundWaitSteer,
-		gateBeforeCommitSteer,
+		envelopeSteers(true),
 	)
 }
 
@@ -982,8 +1001,7 @@ func retrospective(c Context) string {
 		retroBranchSection(c),
 		retroContractSteer(c.Tracker),
 		alreadyFiledSection(c.Filed),
-		bashQuirkSteer,
-		backgroundWaitSteer,
+		envelopeSteers(false),
 	)
 }
 
@@ -1103,9 +1121,7 @@ func reviewContractFooter(kind, branch string) string {
 		"Before it pushes, the harness rebases the branch onto origin/main, which rewrites every commit SHA on it. So do NOT name a commit by its SHA in your commit message; name the commit your fixes amend by its subject line. A SHA in the pushed message would point at a commit that is not on the branch or in the PR.",
 		trackerOff(kind),
 		"Do NOT emit or file any harness-improvement findings, and do NOT write `/findings/out.json`. The retrospective tool, running last over every transcript, owns findings now — this is a deliberate change from the skill's default. Your only outputs are your report and any review fixes committed locally.",
-		bashQuirkSteer,
-		backgroundWaitSteer,
-		gateBeforeCommitSteer,
+		envelopeSteers(true),
 	)
 }
 
@@ -1334,11 +1350,7 @@ func ciFix(c Context) string {
 		"",
 		"Do NOT emit or file any harness-improvement findings, and do NOT write `/findings/out.json`. The retrospective tool owns findings — your only output is the local fix commit, or no commit at all when there is nothing real to fix.",
 		"",
-		bashQuirkSteer,
-		"",
-		backgroundWaitSteer,
-		"",
-		gateBeforeCommitSteer,
+		envelopeSteers(true),
 	)
 	return withFixBody(c, withCheckpoint(c, lines))
 }
@@ -1527,11 +1539,7 @@ func rebaseFix(c Context) string {
 		"",
 		"Do NOT emit or file any harness-improvement findings, and do NOT write `/findings/out.json`. The retrospective tool owns findings — your only output is the resolved, rebased worktree and the overlap report of step 6.",
 		"",
-		bashQuirkSteer,
-		"",
-		backgroundWaitSteer,
-		"",
-		gateBeforeCommitSteer,
+		envelopeSteers(true),
 	}
 	return withFixBody(c, withCheckpoint(c, lines))
 }
@@ -1578,11 +1586,7 @@ func mergeFix(c Context) string {
 		"",
 		"Do NOT emit or file any harness-improvement findings, and do NOT write `/findings/out.json`. The retrospective tool owns findings — your only output is the merged worktree.",
 		"",
-		bashQuirkSteer,
-		"",
-		backgroundWaitSteer,
-		"",
-		gateBeforeCommitSteer,
+		envelopeSteers(true),
 	}
 	return withFixBody(c, withCheckpoint(c, lines))
 }
